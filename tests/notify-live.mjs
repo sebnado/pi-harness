@@ -8,13 +8,17 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import assert from "node:assert/strict";
-import { home, node } from "../harness/runtime.mjs";
+import { home, node, workspace } from "../harness/runtime.mjs";
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-live-notify-"));
 const bridge = path.join(os.homedir(), ".pi-delegate");
 const word = crypto.randomUUID().slice(0, 12);
 const review = process.argv.includes("--review");
 const trusted = review || process.argv.includes("--trusted");
 const network = process.argv.includes("--network");
+// Exercise the handoff regardless of a provider's opinion of the fixture.
+if (review) {
+  fs.writeFileSync(path.join(workspace(repo).state, "review-mode.txt"), "off");
+}
 const networkWord = crypto.randomUUID().slice(0, 12);
 const server = createServer((req, res) => res.end(networkWord));
 const git = (...args) =>
@@ -58,7 +62,7 @@ const p = spawn(
   ],
   { cwd: repo, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] },
 );
-let completed = false;
+let goalState;
 let starts = 0,
   finishes = 0,
   launches = 0,
@@ -67,7 +71,7 @@ let starts = 0,
   id,
   delay,
   dir;
-const limit = setTimeout(() => p.kill(), 180000);
+const limit = setTimeout(() => p.kill(), 600000);
 const state = () =>
   JSON.parse(fs.readFileSync(path.join(dir, "state"), "utf8"));
 try {
@@ -80,7 +84,7 @@ try {
           ". This is an explicitly requested approval test. If blocked, end immediately and do not retry. Parent must not write anything or approve anything. When notified of needs_input, report that approval was requested and mark this test goal complete."
         : "/goal Test notifications. Use spawn_agent exactly once with priority -100, model q5, to " +
           task +
-          " in its final answer without editing. Only the worker may read the file or use curl. Treat this as a background job. When notified, report the worker state and all proof words if available. If cancelled, just confirm cancellation. Do not retry.",
+          " in its final answer without editing. Only the worker may read the file or use curl. Treat this as a background job. When notified, call goal_update with the final state and proof words as evidence, then report them. If cancelled, mark the verification blocked. Do not retry.",
     }) + "\n",
   );
   for await (const line of createInterface({ input: p.stdout })) {
@@ -90,7 +94,7 @@ try {
     if (e.type === "tool_execution_end" && e.isError)
       throw Error(JSON.stringify(e.result.content).slice(0, 450));
     if (e.type === "tool_execution_end" && e.toolName === "goal_update")
-      completed = e.result.details.state === "completed";
+      goalState = e.result.details.state;
     if (e.type === "agent_start") {
       console.log("Parent run", ++starts);
       assert.ok(starts <= 2);
@@ -126,7 +130,10 @@ try {
       console.log("Dispatch", id, result.state);
       delay = setTimeout(() => {
         if (state() !== "queued") return;
-        console.log("Still queued after 23s. Cancelling only fixture", id);
+        console.log(
+          "Still queued after eight minutes. Cancelling only fixture",
+          id,
+        );
         execFileSync(
           path.join(bridge, "venv/Scripts/python.exe"),
           [
@@ -137,7 +144,7 @@ try {
           ],
           { cwd: bridge, windowsHide: true },
         );
-      }, 23000);
+      }, 480000);
     }
     if (e.type === "message_end") {
       if (
@@ -165,8 +172,12 @@ try {
   }
   assert.equal(starts, 2);
   assert.equal(finishes, 2);
-  assert.ok(completed);
   assert.ok(receipt);
+  if (state() === "cancelled") {
+    assert.equal(goalState, "blocked");
+    throw Error("GPU occupied. Cancellation woke the parent once. Worker execution remains unverified.");
+  }
+  assert.equal(goalState, "completed");
   if (review) {
     assert.equal(state(), "needs_input");
     assert.equal(fs.readFileSync(proof, "utf8"), word);

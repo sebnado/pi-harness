@@ -3,6 +3,7 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/ARCHITECTURE.md
 !/pi
 !/pi.cmd
 !/package.json
@@ -12,6 +13,7 @@
 !/harness/
 /harness/*
 !/harness/*.mjs
+!/harness/gateway.py
 !/harness/update.cjs
 !/harness/index.ts
 !/harness/trusted.ts

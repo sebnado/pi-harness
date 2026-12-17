@@ -4,14 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { execFileSync } from "node:child_process";
-import {
-  Runner,
-  clangd,
-  shell,
-  review,
-  workspace,
-  home,
-} from "../harness/runtime.mjs";
+import { Runner, clangd, shell, workspace, home } from "../harness/runtime.mjs";
 import { State } from "../harness/state.mjs";
 import { web, browser, publicUrl } from "../harness/web.mjs";
 import { install } from "../harness/extension.mjs";
@@ -48,17 +41,9 @@ const cmd = async (c, opts = {}, mode) => {
   await j.done;
   return j;
 };
-test("reject broad roots, risky shell prompts and nonpublic URLs", () => {
+test("reject broad roots, nonpublic URLs", () => {
   for (let x of [home, os.homedir(), path.parse(home).root])
     assert.throws(() => workspace(x));
-  for (let s of [
-    "git push",
-    "rm -rf foo",
-    "Remove-Item file",
-    "npm install foo",
-  ])
-    assert.equal(review(s), "confirm");
-  assert.equal(review("npm test"), "sandbox");
   for (let url of [
     "https://127.0.0.1/",
     "https://[::1]",
@@ -223,9 +208,10 @@ test("Pi policy, worker surface and end-of-turn checkpoint", async () => {
       ctx,
     ).block,
   );
-  await assert.rejects(
-    call("terminal", { command: "git push" }),
-    /Approval required/,
+  assert.match(
+    (await call("terminal", { command: "Write-Output MXC_OK" })).content[0]
+      .text,
+    /MXC_OK/,
   );
   const read_path = path.join(
     os.homedir(),

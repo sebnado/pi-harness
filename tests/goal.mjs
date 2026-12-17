@@ -64,6 +64,15 @@ import { home, node } from "../harness/runtime.mjs";
   assert.equal(dispatches, 1);
   handlers.agent_settled({ aborted: true });
   assert.equal(saved.state, "paused");
+  working = false;
+  await goal("resume");
+  events.emit("harness:review-stopped", { reason: "User denied this action" });
+  handlers.agent_before_settle({
+    outcome: "completed",
+    context: { pendingMessages: [] },
+  });
+  assert.equal(saved.state, "paused");
+  assert.equal(saved.reason, "User denied this action");
   handlers.session_shutdown();
 }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-goal-"));
@@ -73,7 +82,6 @@ const steps = [
   "partial",
   { state: "completed", reason: "fixture passed" },
   "finished",
-  "no progress",
   "no progress",
   "no progress",
   { state: "blocked", reason: "Missing user credential" },
@@ -194,17 +202,17 @@ try {
       );
       prompt("/goal Second fixture");
     } else if (settled === 2) {
-      assert.equal(requests.length, 6);
+      assert.equal(requests.length, 5);
       prompt("/goal resume");
     } else if (settled === 3) {
-      assert.equal(requests.length, 8);
-      assert.match(JSON.stringify(requests[6].messages), /Second fixture/);
+      assert.equal(requests.length, 7);
+      assert.match(JSON.stringify(requests[5].messages), /Second fixture/);
       prompt("/goal clear");
       prompt("ordinary prompt");
     } else break;
   }
   assert.equal(settled, 4);
-  assert.equal(requests.length, 9);
+  assert.equal(requests.length, 8);
   const history = fs
     .readFileSync(session, "utf8")
     .trim()
@@ -245,8 +253,8 @@ try {
     }
   }
   assert.ok(resumed, "Active goal should restart without a new prompt");
-  assert.equal(requests.length, 11);
-  assert.match(JSON.stringify(requests[9].messages), /verify the fixture/);
+  assert.equal(requests.length, 10);
+  assert.match(JSON.stringify(requests[8].messages), /verify the fixture/);
   console.log(
     "Goal continuation, completion, stall pause, resume, blocker and clear passed.",
   );

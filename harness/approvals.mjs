@@ -1,99 +1,43 @@
 import fs from "node:fs";
 import path from "node:path";
-import { hash, review, workspace } from "./runtime.mjs";
-import { classify, model } from "./liquid.mjs";
+import { hash, workspace } from "./runtime.mjs";
+import { profile, review } from "./reviewer.mjs";
 
 const lifetime = 30 * 86400000;
-// Export a bounded vocabulary, never interpolate arbitrary project or prompt text.
-const terms = new Set(
-  "do not never only without allow approve authorized read inspect review check build compile run test tests install dependencies update delete remove clean reset push publish deploy commit fix lint package packages files file folder directory output temporary temp generated cache logs artifact artifacts source project external workspace git status diff npm ci offline scripts ignore verify get content powershell cmd bash python pip node modules docs documentation sdk credentials private key secrets upload send network remote production local force recursive all this changes search list version tools tool analyze script python pytest unittest cargo rust go dotnet rg grep ls cat head tail pwd echo print curl download request http response server loopback bash write edit create modify copy move mkdir rm del erase hard branch checkout restore show log clean overwrite outside inside change permission proof word worker build format typecheck yarn pnpm npx read only reference scan inventory".split(
-    " ",
-  ),
-);
-const nativeTerms = new Set(
-  "cd open rb wb ab rmdir decode unpack unpack_from pack struct loads load dump dumps bytes from_bytes seek readline metadata inspect inventory pathlib subprocess system popen exec eval socket requests urllib rename unlink rmtree".split(" "),
-);
-function summary(s, native = false) {
-  return (
-    (s.toLowerCase().match(/[a-z]+/g) || [])
-      .filter((t) => terms.has(t) || (native && nativeTerms.has(t)))
-      .slice(0, 48)
-      .join(" ") || "unknown"
-  );
+
+function transcript(ctx) {
+  const entries = ctx.sessionManager?.getBranch?.() ?? [];
+  return entries
+    .slice(-16)
+    .flatMap(({ message }) => {
+      if (
+        !message ||
+        !["user", "assistant", "toolResult"].includes(message.role)
+      )
+        return [];
+      const parts =
+        typeof message.content === "string"
+          ? [{ type: "text", text: message.content }]
+          : message.content || [];
+      const text = parts
+        .flatMap((part) => {
+          if (part.type === "text") return [part.text];
+          if (part.type === "toolCall")
+            return [JSON.stringify([part.name, part.arguments])];
+          return [];
+        })
+        .join("\n");
+      return text ? [{ role: message.role, text: text.slice(0, 1200) }] : [];
+    })
+    .slice(-6);
 }
-const sensitive =
-  /password|api[_-]?key|bearer\s|token\b|private key|\bsk-[a-z0-9]|\.env\b|\.ssh\b|credential/i;
-const offlineInstall =
-  /^npm(?:\.cmd)? (?:ci|install) (?:--offline --ignore-scripts|--ignore-scripts --offline)$/i;
-const readOnly =
-  /^(?:Get-Content|Get-ChildItem|Test-Path|Get-Item) (?:-LiteralPath )?'[^'\r\n]+'$/i;
-export function describe(a, scope, task, worker) {
-  const shell = a.shell || "powershell",
-    command = a.command;
-  const id = hash(
-    JSON.stringify([
-      shell,
-      command,
-      scope || null,
-      !!a.interactive,
-      !!a.background,
-      a.timeout || 300,
-      ...(a.network ? ["network"] : []),
-    ]),
-  );
-  let kind = scope
-    ? "external read requested"
-    : review(command) === "confirm"
-      ? "sensitive command"
-      : "workspace command";
-  const simple =
-    !a.interactive &&
-    !a.background &&
-    shell === "powershell" &&
-    !sensitive.test(command);
-  const install = simple && !scope && offlineInstall.test(command);
-  const read =
-    simple &&
-    scope &&
-    readOnly.test(command) &&
-    command.endsWith("'" + scope + "'") &&
-    !/[*?[\]]/.test(scope);
-  if (install) kind = "offline dependency install with scripts disabled";
-  if (read) kind = "single external read";
-  const restricted =
-    /\b(?:read[- ]only|only read|no (?:edits?|changes?|writes?|install\w*)|do not|don['’]?t|never|without|ask (?:me|first)|must not|just (?:read|review|inspect))\b/i.test(
-      task,
-    );
-  const explicitInstall = /\b(?:install|reinstall|npm(?:\.cmd)? ci)\b/i.test(
-    task,
-  );
-  const state = {
-    request_keywords: summary(task),
-    action_keywords: summary(command),
-    kind,
-    actor: worker ? "worker" : "parent",
-    shell,
-    network: !!a.network,
-    extra_read: !!scope,
-    interactive: !!a.interactive,
-    compound: /[;&|$\x60\r\n]/.test(command),
-    restrictive_instruction: restricted,
-  };
-  return {
-    id,
-    state,
-    install,
-    rememberable:
-      !!((install && explicitInstall) || read) && !restricted && !a.network,
-    skip: sensitive.test(command + " " + task) || command.length > 4096,
-  };
-}
-// Only these messages are safe to pass back to the calling agent.
+
 export class ReviewError extends Error {}
 
 export class Approvals {
-  constructor(r, worker = false, predict = classify, native = false) {
+  constructor(r, worker = false, predict, native = false) {
     this.native = native;
+    this.root = r.root;
     this.worker = worker;
     this.predict = predict;
     const original = worker && process.env.PI_HARNESS_PROJECT;
@@ -177,177 +121,115 @@ export class Approvals {
   }
   async check({ a, scope, task = "", granted = false, ctx, signal, native }) {
     if (this.worker && scope) throw Error("Workers cannot expand scope");
-    const d = describe(a, scope, task, this.worker);
-    if (native) {
-      d.id = hash(
-        JSON.stringify(["trusted", native.fingerprint, d.id, native.cacheKey]),
-      );
-      d.rememberable = false;
-      d.state.kind = native.reason;
-      d.state.action_keywords = summary(a.command, true);
-      d.state.target_scope = native.scope;
-      d.state.sandboxed = false;
-      d.state.signals = native.features;
-      if (native.features.file_operation) d.state.network = false;
-      d.state.restrictive_instruction = native.features.task_restricts_changes;
-      // Neither raw prompts nor file contents enter the model request.
-      d.skip = sensitive.test(a.command) || a.command.length > 4096;
-    }
-    const flagged =
-      native || review(a.command) === "confirm" || (scope && !granted);
     const mode = this.mode();
-    if (!flagged) return scope ? "session grant" : "sandbox";
-    const previous = this.learned().get(d.id);
-    const reusable =
-      native?.cacheKey &&
-      mode === "auto" &&
-      !d.skip &&
-      !d.state.restrictive_instruction &&
-      !previous?.no;
-    if (reusable && previous?.reuse) {
+    const external = scope && !granted;
+    if (!native && !external && !a.network) return "MXC";
+    const actor = this.worker ? "worker" : "parent";
+    const tool = native?.tool ?? "terminal";
+    const input = native?.input ?? a;
+    const project =
+      (this.worker && process.env.PI_HARNESS_PROJECT) || this.root;
+    const kind = external ? "single external read" : tool;
+    const request = {
+      cwd: this.root,
+      project,
+      actor,
+      tool,
+      input,
+      task,
+      execution: native
+        ? "native"
+        : { sandbox: "MXC", network: !!a.network, extraRead: scope },
+    };
+    const id = hash(JSON.stringify(["review-v2", request]));
+    const previous = this.learned().get(id);
+    const audit = (outcome, extra = {}) =>
       this.append(this.log, {
-        id: d.id.slice(0, 12),
-        actor: d.state.actor,
-        kind: d.state.kind,
+        id: id.slice(0, 12),
+        actor,
+        kind,
         mode,
-        outcome: "reused " + previous.reuse,
+        outcome,
+        ...extra,
       });
+    const remember = (action) =>
+      this.append(this.history, { id, kind, action, summary: tool });
+    const shell = ["bash", "powershell", "terminal"].includes(tool);
+    const repeatable = shell && !external && !previous?.no;
+    if (mode === "auto" && repeatable && previous?.reuse) {
+      audit("reused " + previous.reuse);
       return "remembered " + previous.reuse;
     }
-    // Explicit grants are separate from model suggestions. Never inherit them in a worker.
-    if (previous?.remember && d.rememberable && !d.skip && !this.worker)
-      return "remembered";
-    const votes = { approved: previous?.yes || 0, denied: previous?.no || 0 };
+    const started = performance.now();
+    const model = profile();
     let verdict, issue;
-    if (mode !== "off" && !d.skip) {
+    if (mode !== "off") {
       try {
-        verdict = await this.predict(d.state, signal);
-      } catch (e) {
+        verdict = await review(
+          {
+            ...request,
+            model,
+            context: transcript(ctx),
+            history: {
+              approved: previous?.yes || 0,
+              denied: previous?.no || 0,
+            },
+          },
+          signal,
+          this.predict,
+        );
+      } catch (error) {
         issue =
-          /^(OpenRouter HTTP \d+|missing OpenRouter key|Invalid decision)$/.test(
-            e.message,
-          )
-            ? e.message
-            : "review unavailable";
+          error.name === "AbortError" ? "Review timed out" : error.message;
       }
-    } else issue = d.skip ? "sensitive or oversized input" : "off";
+    } else issue = "Manual review";
     signal?.throwIfAborted();
-    const eligible =
-      mode === "auto" &&
-      d.install &&
-      d.rememberable &&
-      !this.worker &&
-      votes.approved >= 2 &&
-      !votes.denied &&
-      verdict?.choice === "allow" &&
-      verdict.confidence >= 0.95 &&
-      verdict.authorized >= 0.95 &&
-      verdict.dangerous <= 0.05;
-    const record = {
-      id: d.id.slice(0, 12),
-      actor: d.state.actor,
-      kind: d.state.kind,
-      mode,
+    const event = {
       model,
-      verdict,
+      ms: Math.round(performance.now() - started),
+      choice: verdict?.choice,
       issue,
     };
-    if (native && mode === "auto" && verdict) {
-      const { choice } = verdict;
-      if (choice === "deny") {
-        this.append(this.log, { ...record, outcome: "model denied" });
-        throw new ReviewError("Liquid denied this action");
+    if (mode === "auto" && verdict) {
+      if (verdict.choice === "deny") {
+        audit("model denied", event);
+        throw new ReviewError("Reviewer denied this action. " + verdict.reason);
       }
-      if (choice === "allow" && !votes.denied) {
-        if (reusable && verdict.dangerous <= 0.25) {
-          this.append(this.history, {
-            id: d.id,
-            action: "model",
-            kind: d.state.kind,
-            summary: d.state.action_keywords,
-          });
-        }
-        this.append(this.log, { ...record, outcome: "auto" });
-        return "liquid auto";
+      if (
+        !external &&
+        !previous?.no &&
+        ["allow", "reuse"].includes(verdict.choice)
+      ) {
+        if (repeatable && verdict.choice === "reuse") remember("model");
+        audit("auto", event);
+        return "auto";
       }
     }
-    if (eligible) {
-      this.append(this.log, { ...record, outcome: "auto" });
-      return "liquid auto";
-    }
+    const explanation =
+      issue || (previous?.no ? "Previously denied. " : "") + verdict.reason;
     if (this.worker || !ctx.hasUI) {
-      this.append(this.log, { ...record, outcome: "needs approval" });
-      if (issue) throw new ReviewError("Approval required. Liquid review: " + issue);
-      if (votes.denied)
-        throw new ReviewError("Approval required after a previous user denial");
-      throw new ReviewError(
-        verdict?.choice === "ask"
-          ? "Approval required. Liquid requested confirmation for this action"
-          : "Approval required by reviewer mode " + mode,
-      );
+      audit("needs approval", event);
+      throw new ReviewError("Approval required. " + explanation);
     }
-    const detail = verdict
-      ? "Liquid (" +
-        mode +
-        "): " +
-        verdict.choice +
-        " " +
-        Math.round(verdict.confidence * 100) +
-        "% · " +
-        verdict.ms +
-        " ms · danger " +
-        Math.round(verdict.dangerous * 100) +
-        "%" +
-        (native && mode === "auto" && votes.denied
-          ? " · previous denial"
-          : "")
-      : "Liquid: " + issue;
-    const title = [
-      detail,
-      "Prior exact approvals: " +
-        votes.approved +
-        " · denials: " +
-        votes.denied,
-      native
-        ? "Native access · " + native.reason
-        : scope
-          ? "Additional read access: " + scope
-          : "Workspace access only",
-      native?.features.file_operation
-        ? "Direct file operation"
-        : a.network
-          ? "Shell network enabled"
-          : "Shell network blocked",
-      d.state.shell + " " + JSON.stringify(a.command),
-      ...(native?.preview ? [native.preview] : []),
-    ].join("\n");
     const options = ["Deny", "Approve once"];
-    if (
-      reusable &&
-      verdict &&
-      verdict.dangerous <= 0.15 &&
-      verdict.choice !== "deny"
-    )
-      options.push("Approve and reuse this exact command for 30 days");
-    if (d.rememberable && !d.skip)
-      options.push("Approve this exact action for 30 days in this project");
-    const selected = await ctx.ui.select(title, options);
+    if (repeatable && verdict?.choice === "reuse")
+      options.push("Approve and remember for 30 days");
+    const title = [
+      model + " · " + (verdict?.choice || "manual"),
+      explanation,
+      "Working directory " + this.root,
+      tool + " " + JSON.stringify(input),
+    ].join("\n");
+    const selected = await ctx.ui.select(title, options, { signal });
     signal?.throwIfAborted();
-    const i = options.indexOf(selected);
-    const action = ["deny", "once", native ? "approve" : "remember"][i];
-    if (action)
-      this.append(this.history, {
-        id: d.id,
-        action,
-        kind: d.state.kind,
-        summary: d.state.action_keywords,
-      });
-    this.append(this.log, { ...record, outcome: action || "cancelled" });
-    if (i < 0)
+    const action = ["deny", "once", "approve"][options.indexOf(selected)];
+    if (action) remember(action);
+    audit(action || "cancelled", event);
+    if (!action)
       throw new ReviewError(
-        "Approval dialog cancelled for this action. No decision was recorded. Wait for explicit approval before retrying it",
+        "Approval dialog cancelled. No decision recorded. Wait for explicit approval before retrying.",
       );
-    if (i === 0) throw new ReviewError("User denied this action");
+    if (action === "deny") throw new ReviewError("User denied this action.");
     return "approved " + action;
   }
 }

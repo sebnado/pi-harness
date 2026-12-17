@@ -36,15 +36,6 @@ export const inside = (root, p) => {
     !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep)
   );
 };
-export function review(cmd) {
-  if (
-    /(?:\bgit\s+(?:push|reset\s+--hard|clean|restore|checkout\s+--)|\b(?:rm|del|rmdir|rd|remove-item|erase|format-volume|clear-disk|npm(?:\.cmd)?\s+(?:install|i|ci)|pip(?:\.exe)?\s+install)\b)/i.test(
-      cmd,
-    )
-  )
-    return "confirm";
-  return "sandbox";
-}
 // Grants are local, exact and read-only. Never open a share while validating a request.
 export function readScope(root, raw) {
   if (!/^[a-z]:[\\/][^:\x00-\x1f]+$/i.test(raw))

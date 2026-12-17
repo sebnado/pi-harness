@@ -90,14 +90,24 @@ export function install(pi, worker = false, predict) {
       ].includes(e.toolName)
     )
       return;
+    const bridgeTool = e.toolName.startsWith("mcp__pi_delegate__")
+      ? e.toolName.slice("mcp__pi_delegate__".length)
+      : e.toolName;
     if (
       !worker &&
-      /^(?:mcp__pi_delegate__)?pi_(health|start|list|inspect|wait|send|cancel|patch)$/.test(
-        e.toolName,
-      )
+      [
+        "pi_health",
+        "pi_start",
+        "pi_list",
+        "pi_inspect",
+        "pi_wait",
+        "pi_send",
+        "pi_cancel",
+        "pi_patch",
+      ].includes(bridgeTool)
     ) {
-      if (e.toolName.endsWith("health")) return;
-      if (/pi_(start|send)$/.test(e.toolName)) {
+      if (bridgeTool === "pi_health") return;
+      if (bridgeTool === "pi_start" || bridgeTool === "pi_send") {
         try {
           const bridge = path.join(os.homedir(), ".pi-delegate");
           const config = JSON.parse(
@@ -497,10 +507,14 @@ export function install(pi, worker = false, predict) {
       return label();
     },
   );
-  command("reviewer", "Liquid mode: shadow, auto, off or status", (value) => ({
-    mode: approvals.mode(value && value !== "status" ? value : undefined),
-    recent: approvals.records(approvals.log).slice(-5),
-  }));
+  command(
+    "reviewer",
+    "Local review mode: shadow, auto, off or status",
+    (value) => ({
+      mode: approvals.mode(value && value !== "status" ? value : undefined),
+      recent: approvals.records(approvals.log).slice(-5),
+    }),
+  );
   command(
     "approvals",
     "List project approval history and remembered permissions",

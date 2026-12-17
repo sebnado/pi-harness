@@ -1,6 +1,5 @@
-import { workspace, hash } from "./runtime.mjs";
+import { workspace } from "./runtime.mjs";
 import { Approvals, ReviewError } from "./approvals.mjs";
-import { policy } from "./native-policy.mjs";
 
 const native = new Set([
   "bash",
@@ -20,10 +19,7 @@ export function install(pi, worker = false, predict) {
   function project(cwd) {
     if (!sessions.has(cwd)) {
       const r = workspace(cwd);
-      sessions.set(cwd, {
-        root: r.root,
-        approvals: new Approvals(r, worker, predict, true),
-      });
+      sessions.set(cwd, new Approvals(r, worker, predict, true));
     }
     return sessions.get(cwd);
   }
@@ -49,27 +45,31 @@ export function install(pi, worker = false, predict) {
         description: "Trusted tool reviews · " + name,
         handler: async (args, ctx) => {
           ctx.ui.notify(
-            JSON.stringify(
-              handler(project(ctx.cwd).approvals, args.trim()),
-              null,
-              2,
-            ),
+            JSON.stringify(handler(project(ctx.cwd), args.trim()), null, 2),
             "info",
           );
         },
       });
   }
-  pi.on("session_start", (_, ctx) => {
-    task = "";
+  function restore(_, ctx) {
+    const user = ctx.sessionManager
+      ?.getBranch?.()
+      .findLast((e) => e.message?.role === "user")?.message.content;
+    task =
+      typeof user === "string"
+        ? user
+        : (user || [])
+            .filter((p) => p.type === "text")
+            .map((p) => p.text)
+            .join("\n");
     pending = false;
     if (!worker && ctx.mode === "tui")
-      ctx.ui.setStatus("harness", "Trusted · reviewed");
-  });
+      ctx.ui.setStatus("harness", "Trusted · local review");
+  }
+  pi.on("session_start", restore);
+  pi.on("session_tree", restore);
   pi.on("before_agent_start", (e) => {
-    const goal = {};
-    pi.events.emit("harness:goal-state", goal);
-    if (e.messageType === "user" || goal.objective)
-      task = [goal.objective, e.prompt].filter(Boolean).join("\n");
+    if (e.messageType === "user") task = e.prompt;
     return {
       systemPrompt:
         e.systemPrompt +
@@ -84,54 +84,36 @@ export function install(pi, worker = false, predict) {
         reason: "Approval already requested. End this turn.",
       };
     const block = (reason) => {
+      if (!worker) pi.events.emit("harness:review-stopped", { reason });
       if (worker && !pending) {
         pending = true;
         ctx.ui.notify("PI_HARNESS_REVIEW " + name + " — " + reason, "warning");
       }
       return {
         block: true,
-        reason: reason + ". This action did not run. Continue independent work and respect this decision.",
+        reason:
+          reason +
+          " This action did not run. Continue independent work and respect this decision.",
       };
     };
-    let risk = "";
+
     try {
-      const { root, approvals } = project(ctx.cwd);
-      const result = policy(root, name, input, task);
-      if (result.decision === "block") {
-        approvals.append(approvals.log, {
-          actor: worker ? "worker" : "parent",
-          kind: result.reason,
-          outcome: "blocked",
-        });
-        return block("Blocked by trusted policy: " + result.reason);
-      }
-      const command = input.command ?? name + " " + input.path;
-      risk = result.reason;
-      const native = {
-        ...result,
-        fingerprint: hash(JSON.stringify([root, worker, name, input])),
-      };
-      if (!worker && ["edit", "write"].includes(name)) {
-        const text = JSON.stringify(input.edits ?? input.content ?? "");
-        native.preview =
-          "Proposed change " +
-          text.slice(0, 1200) +
-          (text.length > 1200 ? " … (truncated)" : "");
-      }
-      await approvals.check({
-        native,
-        a: { command, shell: name, network: true },
-        task,
+      const goal = {};
+      pi.events.emit("harness:goal-state", goal);
+      await project(ctx.cwd).check({
+        native: { tool: name, input },
+        task: [goal.objective, task].filter(Boolean).join("\n"),
         ctx,
         signal: ctx.signal,
       });
     } catch (err) {
-      const msg = err instanceof ReviewError
-        ? err.message
-        : ctx.signal?.aborted
-          ? "Review interrupted"
-          : "Native tool review failed";
-      return block(risk ? msg + " · " + risk : msg);
+      const msg =
+        err instanceof ReviewError
+          ? err.message
+          : ctx.signal?.aborted
+            ? "Review interrupted"
+            : "Native tool review failed";
+      return block(msg);
     }
   }
   pi.on("tool_call", (e, ctx) => {

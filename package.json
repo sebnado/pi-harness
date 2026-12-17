@@ -20,7 +20,7 @@
   "scripts": {
     "test": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/goal.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/native.mjs",
     "test:live": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs --live",
-    "test:reviewer": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs --live",
+    "test:reviewer": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/native.mjs --live",
     "test:network": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/network.mjs"
   },
   "private": true

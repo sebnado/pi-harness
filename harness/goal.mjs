@@ -9,22 +9,25 @@ export default function install(pi) {
     ui,
     startup,
     persistent = false,
-    progress = false,
-    idleRuns = 0;
+    waitingFor = [],
+    reviewBlock,
+    continuation = false;
   const active = () => goal?.state === "active";
   const pending = () => {
     const request = { jobs: [] };
     pi.events.emit("pi-delegate:pending", request);
-    return request.jobs.length;
+    return request.jobs;
   };
   function render() {
     ui?.setStatus(
       "goal",
       goal
         ? "Goal · " +
-            goal.state +
+            (waitingFor.length
+              ? "waiting for " + waitingFor.length + " agent(s)"
+              : goal.state) +
             " · " +
-            goal.objective.replace(/\s+/g, " ").slice(0, 64)
+            goal.objective.split("\n")[0].slice(0, 64)
         : undefined,
     );
   }
@@ -36,6 +39,9 @@ export default function install(pi) {
       );
   }
   function save(next) {
+    waitingFor = [];
+    reviewBlock = undefined;
+    continuation = false;
     goal = next;
     pi.appendEntry(key, goal ?? null);
     render();
@@ -59,12 +65,16 @@ export default function install(pi) {
     request.paused = goal?.state === "paused";
     if (active()) request.objective = goal.objective;
   });
+  pi.events.on("harness:review-stopped", ({ reason }) => {
+    if (active()) reviewBlock = reason;
+  });
   function restore(event, ctx) {
     clearImmediate(startup);
     persistent = ["tui", "rpc"].includes(ctx.mode);
     goal = undefined;
-    idleRuns = 0;
-    progress = false;
+    waitingFor = [];
+    reviewBlock = undefined;
+    continuation = false;
     ui = ctx.ui;
     if (!persistent) return;
     const entry = ctx.sessionManager
@@ -80,7 +90,9 @@ export default function install(pi) {
       pause("Switched to a different branch.");
     } else if (active())
       startup = setImmediate(() => {
-        if (!pending()) start(ctx);
+        waitingFor = pending();
+        render();
+        if (!waitingFor.length) start(ctx);
       });
   }
   pi.on("session_start", restore);
@@ -105,7 +117,7 @@ export default function install(pi) {
                 goal.state.toUpperCase(),
                 goal.objective,
                 goal.reason,
-                pending() ? pending() + " pending agent(s)" : "",
+                ...pending().map((id) => "Pending worker " + id),
               ]
                 .filter(Boolean)
                 .join("\n")
@@ -141,8 +153,6 @@ export default function install(pi) {
         ctx.ui.notify("Goal is already active.", "info");
         return;
       }
-      idleRuns = 0;
-      progress = false;
       save({
         objective: value === "resume" ? goal.objective : value,
         state: "active",
@@ -150,7 +160,10 @@ export default function install(pi) {
       // On resume the next request must also see any results held while paused.
       const request = { delivered: false };
       pi.events.emit("pi-delegate:release", request);
-      if (!request.delivered && !(value === "resume" && pending())) start(ctx);
+      if (request.delivered) return;
+      if (value === "resume") waitingFor = pending();
+      render();
+      if (!waitingFor.length) start(ctx);
     },
   });
   pi.registerTool({
@@ -172,7 +185,7 @@ export default function install(pi) {
     async execute(_id, { state, reason }) {
       if (!active()) throw Error("No active goal.");
       if (!reason.trim()) throw Error("Supply specific evidence or a blocker.");
-      if (pending())
+      if (pending().length)
         throw Error(
           "Agents are still working. End the turn for automatic notification.",
         );
@@ -191,7 +204,10 @@ export default function install(pi) {
       process.env.PI_HARNESS_TRUSTED_WORKERS,
     );
     if (!active() && !trusted) return;
-    if (e.messageType === "user") idleRuns = 0;
+    waitingFor = [];
+    continuation = false;
+    reviewBlock = undefined;
+    render();
     const scope = trusted
       ? "New local Pi Delegate jobs use native tools with full user filesystem and network access. Check the returned access mode. Workers start in separate worktrees. Pass absolute paths to ignored or uncommitted inputs. Existing jobs retain their original permissions."
       : "";
@@ -202,7 +218,7 @@ export default function install(pi) {
     };
   });
   pi.on("tool_execution_end", (e) => {
-    if (active() && !e.isError && e.toolName !== tool) progress = true;
+    if (active() && !e.isError && e.toolName !== tool) continuation = false;
   });
   pi.on("agent_before_settle", (e) => {
     if (!active()) return;
@@ -211,19 +227,22 @@ export default function install(pi) {
       return;
     }
     if (e.continue || e.context.pendingMessages.length) return;
-    if (pending()) {
-      idleRuns = 0;
-      progress = false;
+    waitingFor = pending();
+    if (waitingFor.length) {
+      render();
       return;
     }
-    idleRuns = progress ? 0 : idleRuns + 1;
-    progress = false;
-    if (idleRuns >= 3) {
+    if (reviewBlock) {
+      pause(reviewBlock);
+      return;
+    }
+    if (continuation) {
       pause(
-        "Three consecutive runs without successful tool use or a goal decision.",
+        "The agent yielded without taking the next step or reporting a decision.",
       );
       return;
     }
+    continuation = true;
     return {
       entries: [
         ...e.entries,
