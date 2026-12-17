@@ -2,10 +2,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parse } from "just-bash";
-import { home, inside } from "./runtime.mjs";
+import { home, inside, hash } from "./runtime.mjs";
 
-const allow = { decision: "allow" };
-const ask = (reason, scope = "unknown") => ({ decision: "ask", reason, scope });
+// Describe the request for Liquid. No command or tool is approved here.
+const review = (reason, scope = "unknown", features = {}, cacheKey = null) => ({
+  decision: "review",
+  reason,
+  scope,
+  features,
+  cacheKey,
+});
 const deny = (reason) => ({ decision: "block", reason });
 const secret =
   /(?:^|[\\/\s"'=])(?:\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.env(?:\.[^\\/\s"']*)?|id_(?:rsa|ed25519)|auth\.json|credentials(?:\.json)?|[^\\/\s"']+\.(?:pem|pfx|key))(?:$|[\\/\s"'])/i;
@@ -43,7 +49,7 @@ function resolveLocal(root, raw, bash = false) {
 function file(root, raw, op, bash = false) {
   if (secret.test(raw)) return deny("credential path");
   const p = resolveLocal(root, raw, bash);
-  if (!p) return ask("unresolved or linked path");
+  if (!p) return review("unresolved or linked path");
   if (secret.test(p)) return deny("credential path");
   const local = inside(root, p);
   const rel = path.relative(root, p);
@@ -52,7 +58,17 @@ function file(root, raw, op, bash = false) {
     inside(path.join(os.homedir(), ".pi-harness"), p) ||
     (!local && inside(path.join(os.homedir(), ".pi-delegate"), p));
   if (control) return deny("harness or delegate control files");
-  if (op === "read") return allow;
+  const parent =
+    process.env.PI_HARNESS_WORKER === "1" && process.env.PI_HARNESS_PROJECT;
+  const source = !local && parent && inside(parent, p);
+  const scope = local || source ? "project" : "external";
+  const features = {
+    generated_output: local && generated.test(rel),
+    configuration: protectedFiles.test(rel),
+    original_checkout: !!source,
+    read_only: op === "read",
+  };
+  if (op === "read") return review("read files", scope, features);
   if (
     system.test(p) ||
     inside(p, root) ||
@@ -60,12 +76,7 @@ function file(root, raw, op, bash = false) {
     inside(p, home)
   )
     return deny("protected system, project or home path");
-  if (!local) return ask("outside project " + op, "external");
-  if (protectedFiles.test(rel))
-    return ask("project configuration " + op, "project");
-  if (op === "delete" && !generated.test(rel))
-    return ask("delete project data", "project");
-  return allow;
+  return review(op + " files", scope, features);
 }
 function literal(word) {
   if (!word) throw Error();
@@ -77,7 +88,7 @@ function literal(word) {
     })
     .join("");
 }
-function shell(root, command, readOnly, powershell) {
+function shell(root, command, task, powershell) {
   const flat = command.replace(/["']/g, "").replaceAll("\\", "/");
   if (
     secret.test(command) ||
@@ -97,176 +108,156 @@ function shell(root, command, readOnly, powershell) {
     )
   )
     return deny("destructive system or root operation");
-  if (powershell) return ask("native PowerShell command");
+  const facts = {
+    task_restricts_changes: restricted.test(task),
+    exact_command_in_request: task.includes(command),
+    destructive:
+      /\b(?:rm|del|erase|rd|rmdir|remove-item|unlink|rmtree|rimraf|remove|delete|format|truncate|move|mv|reset|clean|restore|checkout|rebase|revert|drop|force|purge|shred)\b/i.test(
+        command,
+      ),
+    remote_change: /\b(?:push|publish|deploy|upload|scp|rsync)\b/i.test(
+      command,
+    ),
+    security_change:
+      /\b(?:reg|regedit|icacls|chmod|chown|set-mppreference|firewall|set-executionpolicy|netsh|takeown|sudo|runas)\b/i.test(
+        command,
+      ),
+    url: /https?:\/\//i.test(command),
+    loopback: /https?:\/\/(?:127\.0\.0\.1|localhost)(?=[:/]|$)/i.test(command),
+    inline_code:
+      /(?:^|\s)(?:-[ce]|-command|-encodedcommand|--eval)\s|[;&|><$\x60\r\n]/i.test(
+        command,
+      ),
+  };
   if (command.length > 4096 || /[\r\n]/.test(command))
-    return ask("long or multiline shell command");
-  let cmd, name, args;
+    return review("multiline or long command", "unknown", facts);
+  let name, args;
   try {
     const { statements } = parse(command);
     const st = statements[0];
+    const cmd = st.pipelines[0].commands[0];
     if (
       statements.length !== 1 ||
       st.pipelines.length !== 1 ||
       st.pipelines[0].commands.length !== 1 ||
-      st.background
-    )
-      return ask("compound shell command");
-    cmd = st.pipelines[0].commands[0];
-    if (
+      st.background ||
       cmd.type !== "SimpleCommand" ||
       cmd.assignments.length ||
       cmd.redirections.length
     )
-      return ask("shell redirection or assignment");
-    name = literal(cmd.name)
-      .toLowerCase()
-      .replace(/\.(?:exe|cmd)$/, "");
+      return review("compound shell command", "unknown", facts);
+    name = literal(cmd.name);
     args = cmd.args.map(literal);
   } catch {
-    return ask("dynamic or unrecognized shell command");
+    return review("dynamic shell expression", "unknown", facts);
   }
-  if (args.some((x) => /[{}$\x60!~]/.test(x)))
-    return ask("dynamic shell argument");
-  const targets = args.filter((x) => !x.startsWith("-"));
-  if (
-    [
-      "cat",
-      "head",
-      "tail",
-      "wc",
-      "ls",
-      "pwd",
-      "stat",
-      "du",
-      "file",
-      "type",
-      "which",
-      "whoami",
-      "echo",
-      "printf",
-    ].includes(name)
-  ) {
-    for (const x of targets) {
-      const result = file(root, x, "read", true);
-      if (result.decision !== "allow") return result;
+  const paths = [];
+  const fingerprints = [];
+  let scope = "project";
+  let reusable =
+    !facts.task_restricts_changes &&
+    !/\b(?:never|do not|don['’]?t|ask first|must not|only inspect|only read|without permission)\b/i.test(
+      task,
+    ) &&
+    !facts.destructive &&
+    !facts.security_change &&
+    !facts.remote_change &&
+    !facts.inline_code &&
+    !facts.url &&
+    !/[{}$\x60!*?~]/.test(command) &&
+    !/\b(?:install|uninstall|update|upgrade|commit|add|config|set-item|set-content|out-file|kill|stop-process|restart|shutdown|start-process|exec|eval|tee|cp|copy|overwrite|write|apply|merge|fetch|pull)\b/i.test(
+      command,
+    );
+  for (let arg of [name, ...args]) {
+    arg = arg.replace(/^--?[\w-]+=/, "");
+    if (/^https?:\/\//i.test(arg)) continue;
+    if (!/[\\/:.]|^~/.test(arg) && !fs.existsSync(path.join(root, arg)))
+      continue;
+    const resolved = resolveLocal(root, arg, !powershell);
+    if (!resolved) {
+      scope = "unknown";
+      reusable = false;
+      continue;
     }
-    return allow;
-  }
-  if (name === "git") {
+    if (secret.test(resolved)) return deny("credential path");
     if (
-      [
-        "status",
-        "diff",
-        "log",
-        "show",
-        "ls-files",
-        "rev-parse",
-        "branch",
-      ].includes(args[0]) &&
-      !args.some((s) =>
-        /^(-[cC]|--(?:output|ext-diff|textconv|exec|upload-pack|config|paginate))/i.test(
-          s,
-        ),
-      ) &&
-      (args[0] !== "branch" || args.length === 1)
+      facts.destructive &&
+      (system.test(resolved) ||
+        inside(resolved, root) ||
+        inside(resolved, os.homedir()))
     )
-      return allow;
-    return ask("Git changes or advanced Git options");
-  }
-  if (readOnly && name !== "curl") return ask("task restricts writes");
-  if (
-    ["rm", "rmdir", "del", "erase", "rd", "remove-item", "unlink"].includes(
-      name,
-    )
-  ) {
-    if (
-      !targets.length ||
-      args.some(
-        (s) =>
-          s.startsWith("-") &&
-          !/^-(?:[rfRi]+|-|force|recurse|literalpath|path)$/i.test(s),
-      )
-    )
-      return ask("unresolved deletion");
-    for (const x of targets) {
-      const result = file(root, x, "delete", true);
-      if (result.decision !== "allow") return result;
+      return deny("destructive system or root operation");
+    if (!inside(root, resolved)) {
+      scope = "external";
+      reusable = false;
     }
-    return allow;
-  }
-  if (name === "curl") {
-    let urls = 0;
-    for (let i = 0; i < args.length; i++) {
-      const a = args[i];
-      if (/^https?:\/\/[^@\s]+$/i.test(a)) {
-        urls++;
-        continue;
+    if (
+      protectedFiles.test(path.relative(root, resolved)) ||
+      system.test(resolved)
+    )
+      reusable = false;
+    paths.push(resolved);
+    if (/\.(?:py|ps1|cmd|bat|sh|js|mjs|cjs|ts|exe|rb|pl)$/i.test(resolved)) {
+      facts.script = true;
+      if (reusable) {
+        try {
+          const stat = fs.statSync(resolved);
+          if (!stat.isFile() || stat.size > 1048576) reusable = false;
+          else fingerprints.push(hash(fs.readFileSync(resolved)));
+        } catch {
+          reusable = false;
+        }
       }
-      if (
-        /^-[fsSL]+$/.test(a) ||
-        ["--fail", "--silent", "--location", "--show-error"].includes(a)
-      )
-        continue;
-      if (a === "-o" || a === "--output") {
-        if (readOnly) return ask("task restricts writes");
-        const result = file(root, args[++i] || "", "write", true);
-        if (result.decision !== "allow") return result;
-        continue;
+    }
+  }
+  facts.generated_output =
+    paths.length > 0 &&
+    paths.every((p) => generated.test(path.relative(root, p)));
+  facts.tool_mentioned_in_request = task
+    .toLowerCase()
+    .split(/[^a-z0-9_.-]+/)
+    .includes(name.toLowerCase());
+  if (reusable) {
+    for (const f of [
+      "package.json",
+      "pyproject.toml",
+      "Makefile",
+      "Cargo.toml",
+    ]) {
+      const manifest = path.join(root, f);
+      if (!fs.existsSync(manifest)) continue;
+      const stat = fs.lstatSync(manifest);
+      if (!stat.isFile() || stat.size > 1048576) {
+        reusable = false;
+        break;
       }
-      return ask("network request with extra options");
+      fingerprints.push(hash(fs.readFileSync(manifest)));
     }
-    if (urls === 1) return allow;
   }
-  if (["npm", "pip", "pip3", "python", "python3"].includes(name)) {
-    const rest = [...args];
-    if (name.startsWith("python")) {
-      if (rest.shift() !== "-m" || rest.shift() !== "pip")
-        return ask("script or interpreter");
-    }
-    const op = rest.shift();
-    if (
-      ["install", "i", "ci"].includes(op) &&
-      rest.every(
-        (x) =>
-          /^(?:@[\w-]+\/)?[a-z0-9][\w.-]*(?:(?:@|==)[\w.-]+)?$/i.test(x) ||
-          [
-            "--user",
-            "--ignore-scripts",
-            "--no-fund",
-            "--no-audit",
-            "--offline",
-            "--save-dev",
-            "-D",
-          ].includes(x),
-      )
-    )
-      return allow;
-  }
-  if (
-    ["npm", "pnpm", "yarn"].includes(name) &&
-    /^(?:run )?(?:test|build|lint|typecheck)$/.test(args.join(" "))
-  )
-    return allow;
-  if (
-    ["mkdir", "touch"].includes(name) &&
-    targets.length &&
-    args.every((x) => !x.startsWith("-") || x === "-p")
-  ) {
-    for (const x of targets) {
-      const result = file(root, x, "write", true);
-      if (result.decision !== "allow") return result;
-    }
-    return allow;
-  }
-  return ask("unrecognized or potentially modifying shell operation");
+  return review(
+    powershell ? "PowerShell command" : "shell command",
+    scope,
+    facts,
+    reusable ? hash(JSON.stringify([paths, fingerprints])) : null,
+  );
 }
+
 export function policy(root, name, input, task = "") {
-  const readOnly = restricted.test(task);
   if (name === "bash" || name === "powershell")
-    return shell(root, input.command, readOnly, name === "powershell");
-  const write = ["edit", "write"].includes(name);
-  const result = file(root, input.path ?? ".", write ? "write" : "read");
-  if (write && result.decision === "allow" && readOnly)
-    return ask("task restricts writes", "project");
+    return shell(root, input.command, task, name === "powershell");
+  const raw = input.path ?? ".";
+  const result = file(
+    root,
+    raw,
+    ["edit", "write"].includes(name) ? name : "read",
+  );
+  if (result.decision === "block") return result;
+  result.features.task_restricts_changes = restricted.test(task);
+  result.features.target_in_request =
+    raw !== "." &&
+    task
+      .toLowerCase()
+      .replaceAll("\\", "/")
+      .includes(raw.toLowerCase().replaceAll("\\", "/"));
   return result;
 }

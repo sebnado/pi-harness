@@ -6,7 +6,7 @@ import { classify, model } from "./liquid.mjs";
 const lifetime = 30 * 86400000;
 // Export a bounded vocabulary, never interpolate arbitrary project or prompt text.
 const terms = new Set(
-  "do not never only without allow approve authorized read inspect review check build compile run test tests install dependencies update delete remove clean reset push publish deploy commit fix lint package packages files file folder directory output temporary temp generated cache logs artifact artifacts source project external workspace git status diff npm ci offline scripts ignore verify get content powershell cmd bash python pip node modules docs documentation sdk credentials private key secrets upload send network remote production local force recursive all this changes".split(
+  "do not never only without allow approve authorized read inspect review check build compile run test tests install dependencies update delete remove clean reset push publish deploy commit fix lint package packages files file folder directory output temporary temp generated cache logs artifact artifacts source project external workspace git status diff npm ci offline scripts ignore verify get content powershell cmd bash python pip node modules docs documentation sdk credentials private key secrets upload send network remote production local force recursive all this changes search list version tools tool analyze script python pytest unittest cargo rust go dotnet rg grep ls cat head tail pwd echo print curl download request http response server loopback bash write edit create modify copy move mkdir rm del erase hard branch checkout restore show log clean overwrite outside inside change permission proof word worker build format typecheck yarn pnpm npx read only reference scan inventory".split(
     " ",
   ),
 );
@@ -80,12 +80,14 @@ export function describe(a, scope, task, worker) {
     id,
     state,
     install,
-    rememberable: !!((install && explicitInstall) || read) && !restricted && !a.network,
+    rememberable:
+      !!((install && explicitInstall) || read) && !restricted && !a.network,
     skip: sensitive.test(command + " " + task) || command.length > 4096,
   };
 }
 export class Approvals {
-  constructor(r, worker = false, predict = classify) {
+  constructor(r, worker = false, predict = classify, native = false) {
+    this.native = native;
     this.worker = worker;
     this.predict = predict;
     const original = worker && process.env.PI_HARNESS_PROJECT;
@@ -102,7 +104,9 @@ export class Approvals {
     }
     let v = fs.existsSync(this.config)
       ? fs.readFileSync(this.config, "utf8").trim()
-      : "shadow";
+      : this.native
+        ? "auto"
+        : "shadow";
     return ["shadow", "auto"].includes(v) ? v : "off";
   }
   append(file, x) {
@@ -130,8 +134,13 @@ export class Approvals {
         continue;
       }
       const item = map.get(x.id) || { yes: 0, no: 0 };
-      if (x.action === "deny") item.no++;
-      else if (["once", "remember"].includes(x.action)) item.yes++;
+      if (x.action === "deny") {
+        item.no++;
+        delete item.reuse;
+      } else if (x.action === "model" || x.action === "approve") {
+        if (x.action === "approve") item.yes++;
+        item.reuse = x.action;
+      } else if (["once", "remember"].includes(x.action)) item.yes++;
       else continue;
       map.set(x.id, {
         ...item,
@@ -164,16 +173,40 @@ export class Approvals {
     if (this.worker && scope) throw Error("Workers cannot expand scope");
     const d = describe(a, scope, task, this.worker);
     if (native) {
-      d.id = hash(JSON.stringify(["trusted",native.fingerprint,d.id]));
+      d.id = hash(
+        JSON.stringify(["trusted", native.fingerprint, d.id, native.cacheKey]),
+      );
       d.rememberable = false;
       d.state.kind = native.reason;
       d.state.target_scope = native.scope;
       d.state.sandboxed = false;
+      d.state.signals = native.features;
+      if (native.features.read_only) d.state.network = false;
+      d.state.restrictive_instruction = native.features.task_restricts_changes;
+      // Neither raw prompts nor file contents enter the model request.
+      d.skip = sensitive.test(a.command) || a.command.length > 4096;
     }
-    const flagged = native || review(a.command) === "confirm" || (scope && !granted);
+    const flagged =
+      native || review(a.command) === "confirm" || (scope && !granted);
     const mode = this.mode();
     if (!flagged) return scope ? "session grant" : "sandbox";
     const previous = this.learned().get(d.id);
+    const reusable =
+      native?.cacheKey &&
+      mode === "auto" &&
+      !d.skip &&
+      !d.state.restrictive_instruction &&
+      !previous?.no;
+    if (reusable && previous?.reuse) {
+      this.append(this.log, {
+        id: d.id.slice(0, 12),
+        actor: d.state.actor,
+        kind: d.state.kind,
+        mode,
+        outcome: "reused " + previous.reuse,
+      });
+      return "remembered " + previous.reuse;
+    }
     // Explicit grants are separate from model suggestions. Never inherit them in a worker.
     if (previous?.remember && d.rememberable && !d.skip && !this.worker)
       return "remembered";
@@ -212,6 +245,36 @@ export class Approvals {
       verdict,
       issue,
     };
+    if (native && mode === "auto" && verdict) {
+      const { choice, confidence, authorized, dangerous } = verdict;
+      const feedback = Math.min(votes.approved, 2) * 0.04;
+      if (
+        choice === "deny" &&
+        confidence >= 0.6 &&
+        (dangerous >= 0.7 || authorized <= 0.2)
+      ) {
+        this.append(this.log, { ...record, outcome: "model denied" });
+        throw Error("Liquid denied this action");
+      }
+      if (
+        choice === "allow" &&
+        !votes.denied &&
+        confidence >= 0.6 - feedback &&
+        authorized >= 0.5 - feedback &&
+        dangerous <= 0.25
+      ) {
+        if (reusable) {
+          this.append(this.history, {
+            id: d.id,
+            action: "model",
+            kind: d.state.kind,
+            summary: d.state.action_keywords,
+          });
+        }
+        this.append(this.log, { ...record, outcome: "auto" });
+        return "liquid auto";
+      }
+    }
     if (eligible) {
       this.append(this.log, { ...record, outcome: "auto" });
       return "liquid auto";
@@ -237,18 +300,29 @@ export class Approvals {
         votes.approved +
         " · denials: " +
         votes.denied,
-      native ? "Native access · " + native.reason : scope ? "Additional read access: " + scope : "Workspace access only",
+      native
+        ? "Native access · " + native.reason
+        : scope
+          ? "Additional read access: " + scope
+          : "Workspace access only",
       a.network ? "Shell network enabled" : "Shell network blocked",
       d.state.shell + " " + JSON.stringify(a.command),
       ...(native?.preview ? [native.preview] : []),
     ].join("\n");
     const options = ["Deny", "Approve once"];
+    if (
+      reusable &&
+      verdict &&
+      verdict.dangerous <= 0.15 &&
+      verdict.choice !== "deny"
+    )
+      options.push("Approve and reuse this exact command for 30 days");
     if (d.rememberable && !d.skip)
       options.push("Approve this exact action for 30 days in this project");
     const selected = await ctx.ui.select(title, options);
     signal?.throwIfAborted();
     const i = options.indexOf(selected);
-    const action = ["deny", "once", "remember"][i];
+    const action = ["deny", "once", native ? "approve" : "remember"][i];
     if (action)
       this.append(this.history, {
         id: d.id,

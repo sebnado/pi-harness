@@ -22,7 +22,7 @@ export function install(pi, worker = false, predict) {
       const r = workspace(cwd);
       sessions.set(cwd, {
         root: r.root,
-        approvals: new Approvals(r, worker, predict),
+        approvals: new Approvals(r, worker, predict, true),
       });
     }
     return sessions.get(cwd);
@@ -97,7 +97,6 @@ export function install(pi, worker = false, predict) {
     try {
       const { root, approvals } = project(ctx.cwd);
       const result = policy(root, name, input, task);
-      if (result.decision === "allow") return;
       if (result.decision === "block") {
         approvals.append(approvals.log, {
           actor: worker ? "worker" : "parent",
@@ -110,7 +109,7 @@ export function install(pi, worker = false, predict) {
       risk = result.reason;
       const native = {
         ...result,
-        fingerprint: hash(JSON.stringify([root, name, input])),
+        fingerprint: hash(JSON.stringify([root, worker, name, input])),
       };
       if (!worker && ["edit", "write"].includes(name)) {
         const text = JSON.stringify(input.edits ?? input.content ?? "");
@@ -128,7 +127,7 @@ export function install(pi, worker = false, predict) {
       });
     } catch (err) {
       const msg =
-        err.message === "Approval denied or cancelled"
+        ["Approval denied or cancelled","Liquid denied this action"].includes(err.message)
           ? err.message
           : "Approval required or review unavailable";
       return block(risk ? msg + " · " + risk : msg);

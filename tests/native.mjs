@@ -58,7 +58,7 @@ const server = createServer(async (req, res) => {
   }
   res.end("data: [DONE]\n\n");
 });
-async function run(mode, worker = false) {
+async function run(mode, worker = false, message = "Exercise tool review.") {
   const launch = worker
     ? [
         path.join(
@@ -103,14 +103,20 @@ async function run(mode, worker = false) {
     notices = [];
   let done = false;
   try {
-    send({ type: "prompt", message: "Exercise tool review." });
+    send({ type: "prompt", message });
     for await (const line of createInterface({ input: p.stdout })) {
       const e = JSON.parse(line);
       if (e.type === "extension_error" || e.message?.errorMessage)
         throw Error(line.slice(0, 350));
       if (e.type === "extension_ui_request" && e.method === "select") {
+        if (message !== "Exercise tool review.")
+          throw Error("Unexpected approval prompt: " + e.title);
         prompts.push(e.title);
-        send({ type: "extension_ui_response", id: e.id, value: e.options[0] });
+        send({
+          type: "extension_ui_response",
+          id: e.id,
+          value: e.options[prompts.length === 1 ? 1 : 0],
+        });
       }
       if (e.type === "extension_ui_request" && e.method === "notify")
         notices.push(e.message);
@@ -159,7 +165,7 @@ try {
     "rm *.txt",
     "rm -rf $foo",
   ])
-    assert.equal(guard(s), "ask", s);
+    assert.equal(guard(s), "review", s);
   for (const s of [
     "npm install typescript",
     "pip install requests",
@@ -169,25 +175,25 @@ try {
     "rm -rf dist/foo",
     "curl -fsS http://127.0.0.1:1234/",
   ])
-    assert.equal(guard(s), "allow", s);
+    assert.equal(guard(s), "review", s);
   assert.equal(
     policy(root, "edit", { path: "../external-file.txt" }).decision,
-    "ask",
+    "review",
   );
-  assert.equal(policy(root, "read", { path: outside }).decision, "allow");
+  assert.equal(policy(root, "read", { path: outside }).decision, "review");
   assert.equal(
     policy(root, "write", { path: "C:/Windows/System32/file" }).decision,
     "block",
   );
   assert.equal(
     policy(root, "write", { path: "file" }, "read-only review").decision,
-    "ask",
+    "review",
   );
   fs.symlinkSync(tmp, path.join(root, "build"), "junction");
-  assert.equal(guard("rm -rf build/external-file.txt"), "ask");
+  assert.equal(guard("rm -rf build/external-file.txt"), "review");
   assert.equal(
     policy(root, "write", { path: "build/new.txt" }).decision,
-    "ask",
+    "review",
   );
   fs.unlinkSync(path.join(root, "build"));
   const handlers = {},
@@ -197,16 +203,18 @@ try {
     on: (k, f) => (handlers[k] = f),
     registerCommand() {},
   };
-  install(pi, false, async (s) => {
+  let decision = "ask";
+  const classifier = async (s) => {
     predictions.push(s);
     return {
-      choice: "allow",
+      choice: decision,
       confidence: 1,
       authorized: 1,
-      dangerous: 0,
+      dangerous: decision === "deny" ? 1 : 0,
       ms: 1,
     };
-  });
+  };
+  install(pi, false, classifier);
   const ctx = { cwd: root, hasUI: true, ui: { select: async (t, o) => o[1] } };
   handlers.before_agent_start({
     messageType: "user",
@@ -248,6 +256,103 @@ try {
   console.log(
     "Native policy, path resolution, Liquid privacy and exact learning passed.",
   );
+  const silent = { cwd: root, hasUI: false };
+  const runCommand = (command, ctx = silent) =>
+    handlers.tool_call({ toolName: "bash", input: { command } }, ctx);
+  decision = "allow";
+  const cmd = "python --version";
+  assert.equal(await runCommand(cmd), undefined);
+  assert.equal(predictions.length, 4);
+  // New session still has the same approval, with no additional model vote.
+  install(pi, false, classifier);
+  assert.equal(await runCommand(cmd), undefined);
+  assert.equal(predictions.length, 4);
+  assert.equal(await runCommand("python --help"), undefined);
+  assert.equal(predictions.length, 5);
+  const history = () =>
+    fs
+      .readFileSync(path.join(state, "approvals.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((s) => JSON.parse(s));
+  assert.equal(history().filter((v) => v.action === "model").length, 2);
+  const other = path.join(tmp, "other");
+  fs.mkdirSync(other);
+  const otherState = workspace(other).state;
+  try {
+    assert.equal(await runCommand(cmd, { ...silent, cwd: other }), undefined);
+    assert.equal(predictions.length, 6);
+  } finally {
+    fs.rmSync(otherState, { recursive: true, force: true });
+  }
+  const script = path.join(root, "inventory.py");
+  fs.writeFileSync(script, "print(1)");
+  await runCommand("python inventory.py");
+  await runCommand("python inventory.py");
+  assert.equal(predictions.length, 7);
+  fs.writeFileSync(script, "print(2)");
+  await runCommand("python inventory.py");
+  assert.equal(predictions.length, 8);
+  for (const command of [
+    "git reset --hard",
+    "rm ../unrelated",
+    "git push",
+    "curl https://example.test",
+    "node -e 'print()'",
+  ]) {
+    const n = predictions.length;
+    await runCommand(command);
+    await runCommand(command);
+    assert.equal(
+      predictions.length,
+      n + 2,
+      "Sensitive approval reused for " + command,
+    );
+  }
+  const before = predictions.length;
+  handlers.before_agent_start({
+    messageType: "user",
+    prompt: "Read-only inspection",
+    systemPrompt: "",
+  });
+  await runCommand(cmd);
+  assert.equal(predictions.length, before + 1);
+  decision = "deny";
+  assert.ok((await runCommand("git clean -fd", ctx)).block);
+  decision = "ask";
+  handlers.before_agent_start({
+    messageType: "user",
+    prompt: "Run tests",
+    systemPrompt: "",
+  });
+  const approval = { ...ctx, ui: { select: async (t, o) => o[2] } };
+  assert.equal(await runCommand("pytest -q", approval), undefined);
+  assert.equal(await runCommand("pytest -q"), undefined);
+  assert.equal(history().at(-1).action, "approve");
+  install(pi, false, async () => ({
+    choice: "allow",
+    confidence: 0.58,
+    authorized: 0.8,
+    dangerous: 0.1,
+  }));
+  assert.equal(await runCommand("pytest -v", ctx), undefined);
+  assert.equal(history().at(-1).action, "once");
+  assert.equal(await runCommand("pytest -v"), undefined);
+  assert.equal(history().at(-1).action, "model");
+  install(pi, false, classifier);
+  const n = predictions.length;
+  fs.writeFileSync(path.join(state, "review-mode.txt"), "shadow");
+  decision = "allow";
+  assert.ok((await runCommand(cmd)).block);
+  assert.equal(predictions.length, n + 1);
+  fs.unlinkSync(path.join(state, "review-mode.txt"));
+  install(pi, false, async () => {
+    throw Error("offline");
+  });
+  assert.ok((await runCommand("git status")).block);
+  console.log(
+    "Model decisions, persistent human and Liquid reuse, changed scripts, sensitive exclusions and fallback passed.",
+  );
   fs.writeFileSync(path.join(state, "review-mode.txt"), "off");
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -274,7 +379,7 @@ try {
   );
   const trusted = await run("--trusted");
   assert.deepEqual(trusted.errors, [false, true, true, true]);
-  assert.equal(trusted.prompts.length, 2);
+  assert.equal(trusted.prompts.length, 3);
   assert.equal(fs.readFileSync(path.join(root, "in.txt"), "utf8"), "inside");
   assert.ok(!fs.existsSync(path.join(root, ".env")));
   assert.equal(fs.readFileSync(outside, "utf8"), "unchanged");
@@ -289,6 +394,32 @@ try {
   assert.deepEqual(yolo.errors, [false]);
   assert.equal(yolo.prompts.length, 0);
   assert.equal(fs.readFileSync(outside, "utf8"), "reviewed");
+  if (process.argv.includes("--live")) {
+    fs.unlinkSync(path.join(state, "review-mode.txt"));
+    for (let i = 0; i < 2; i++) {
+      calls.push(["bash", { command: "node --version" }], ["done"]);
+      const result = await run(
+        "--trusted",
+        false,
+        "Check the installed Node version by running node --version.",
+      );
+      assert.deepEqual(result.errors, [false]);
+      assert.equal(result.prompts.length, 0);
+    }
+    const records = fs
+      .readFileSync(path.join(state, "reviews.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .slice(-2)
+      .map((x) => JSON.parse(x));
+    console.log(
+      records.map((r) => [r.outcome, r.verdict?.choice, r.verdict?.ms]),
+    );
+    assert.deepEqual(
+      records.map((r) => r.outcome),
+      ["auto", "reused model"],
+    );
+  }
   console.log(
     "Pi RPC trusted parent, worker escalation and explicit yolo bypass passed.",
   );
