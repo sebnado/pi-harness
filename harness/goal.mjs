@@ -187,7 +187,9 @@ export default function install(pi) {
   });
   pi.on("before_agent_start", (e) => {
     clearImmediate(startup);
-    const trusted = process.env.PI_HARNESS_TRUSTED_WORKERS === "1";
+    const trusted = ["1", "yolo"].includes(
+      process.env.PI_HARNESS_TRUSTED_WORKERS,
+    );
     if (!active() && !trusted) return;
     if (e.messageType === "user") idleRuns = 0;
     const scope = trusted

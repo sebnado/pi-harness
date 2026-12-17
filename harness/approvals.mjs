@@ -160,10 +160,17 @@ export class Approvals {
       throw Error("Choose an ID from /approvals or use all");
     this.append(this.history, { action: "forget", id: ids[0] });
   }
-  async check({ a, scope, task = "", granted = false, ctx, signal }) {
+  async check({ a, scope, task = "", granted = false, ctx, signal, native }) {
     if (this.worker && scope) throw Error("Workers cannot expand scope");
     const d = describe(a, scope, task, this.worker);
-    const flagged = review(a.command) === "confirm" || (scope && !granted);
+    if (native) {
+      d.id = hash(JSON.stringify(["trusted",native.fingerprint,d.id]));
+      d.rememberable = false;
+      d.state.kind = native.reason;
+      d.state.target_scope = native.scope;
+      d.state.sandboxed = false;
+    }
+    const flagged = native || review(a.command) === "confirm" || (scope && !granted);
     const mode = this.mode();
     if (!flagged) return scope ? "session grant" : "sandbox";
     const previous = this.learned().get(d.id);
@@ -230,9 +237,10 @@ export class Approvals {
         votes.approved +
         " · denials: " +
         votes.denied,
-      scope ? "Additional read access: " + scope : "Workspace access only",
+      native ? "Native access · " + native.reason : scope ? "Additional read access: " + scope : "Workspace access only",
       a.network ? "Shell network enabled" : "Shell network blocked",
       d.state.shell + " " + JSON.stringify(a.command),
+      ...(native?.preview ? [native.preview] : []),
     ].join("\n");
     const options = ["Deny", "Approve once"];
     if (d.rememberable && !d.skip)

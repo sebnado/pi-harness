@@ -19,6 +19,8 @@ try {
  if ($LASTEXITCODE){throw 'Approval checks failed.'}
  & $node tests/goal.mjs
  if ($LASTEXITCODE){throw 'Goal lifecycle checks failed.'}
+ & $node tests/native.mjs
+ if ($LASTEXITCODE){throw 'Trusted worker review checks failed.'}
  if($Delegate){ & "$PSScriptRoot\install-delegate.ps1" }
  if($AddToPath){
   $old=[Environment]::GetEnvironmentVariable('Path','User')

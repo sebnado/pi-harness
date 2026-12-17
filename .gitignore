@@ -14,6 +14,7 @@
 !/harness/*.mjs
 !/harness/update.cjs
 !/harness/index.ts
+!/harness/trusted.ts
 !/harness/child/
 /harness/child/*
 !/harness/child/*.cjs

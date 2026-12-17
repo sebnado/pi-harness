@@ -8,10 +8,11 @@ const cli = path.join(
   "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
 );
 const args = process.argv.slice(2);
-const mode = ["--network", "--trusted"].includes(args[0])
+const modes = ["--network", "--trusted", "--yolo"];
+const mode = modes.includes(args[0])
   ? args.shift()
   : "--sandbox";
-if (["--network", "--trusted"].includes(args[0]))
+if (modes.includes(args[0]))
   throw Error("Choose one Pi mode.");
 const manage = [
   "mcp",
@@ -34,10 +35,19 @@ delete process.env.PI_HARNESS_TRUSTED_WORKERS;
 const flags = [];
 if (!manage) {
   flags.push("-e", path.join(import.meta.dirname, "goal.mjs"));
-  if (mode === "--trusted") {
-    process.env.PI_HARNESS_TRUSTED_WORKERS = "1";
+  if (mode === "--trusted" || mode === "--yolo") {
+    const reviewed = mode === "--trusted";
+    if (reviewed) {
+      await import("./trusted.mjs");
+      const guard = path.join(import.meta.dirname, "trusted.ts");
+      fs.accessSync(guard, fs.constants.R_OK);
+      flags.push("-e", guard);
+    }
+    process.env.PI_HARNESS_TRUSTED_WORKERS = reviewed ? "1" : "yolo";
     console.error(
-      "Pi trusted mode: this parent and NEW local delegate workers have your Windows file, shell and network access. Existing workers retain their original permissions.",
+      reviewed
+        ? "Pi trusted mode: reviewed native tools for parent and new workers. No OS sandbox."
+        : "WARNING: --yolo disables harness review and sandboxing for parent and new workers. Full Windows user access.",
     );
   } else {
     if (mode === "--network") process.env.PI_HARNESS_NETWORK = "1";

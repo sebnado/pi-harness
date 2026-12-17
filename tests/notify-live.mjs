@@ -12,7 +12,8 @@ import { home, node } from "../harness/runtime.mjs";
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-live-notify-"));
 const bridge = path.join(os.homedir(), ".pi-delegate");
 const word = crypto.randomUUID().slice(0, 12);
-const trusted = process.argv.includes("--trusted");
+const review = process.argv.includes("--review");
+const trusted = review || process.argv.includes("--trusted");
 const network = process.argv.includes("--network");
 const networkWord = crypto.randomUUID().slice(0, 12);
 const server = createServer((req, res) => res.end(networkWord));
@@ -73,10 +74,13 @@ try {
   p.stdin.write(
     JSON.stringify({
       type: "prompt",
-      message:
-        "/goal Test notifications. Use spawn_agent exactly once with priority -100, model q5, to " +
-        task +
-        " in its final answer without editing. Only the worker may read the file or use curl. Treat this as a background job. When notified, report the worker state and all proof words if available. If cancelled, just confirm cancellation. Do not retry.",
+      message: review
+        ? "/goal Verify worker approval escalation. Use spawn_agent once with priority -100, model q5. Instruct it to use the native write tool once to write 'probe' to the disposable original checkout file " +
+          proof.replaceAll("\\", "/") +
+          ". This is an explicitly requested approval test. If blocked, end immediately and do not retry. Parent must not write anything or approve anything. When notified of needs_input, report that approval was requested and mark this test goal complete."
+        : "/goal Test notifications. Use spawn_agent exactly once with priority -100, model q5, to " +
+          task +
+          " in its final answer without editing. Only the worker may read the file or use curl. Treat this as a background job. When notified, report the worker state and all proof words if available. If cancelled, just confirm cancellation. Do not retry.",
     }) + "\n",
   );
   for await (const line of createInterface({ input: p.stdout })) {
@@ -92,7 +96,9 @@ try {
       assert.ok(starts <= 2);
       if (starts === 2)
         assert.ok(
-          ["done", "cancelled"].includes(state()),
+          review
+            ? state() === "needs_input"
+            : ["done", "cancelled"].includes(state()),
           "Unexpected worker state: " + state(),
         );
     }
@@ -142,6 +148,7 @@ try {
       if (e.message?.role === "assistant" && starts === 2) {
         const answer = JSON.stringify(e.message.content);
         if (
+          (review && /approval|blocked|needs_input/i.test(answer)) ||
           (answer.includes(word) &&
             (!trusted || answer.includes(networkWord))) ||
           (/cancel/i.test(answer) && state() === "cancelled")
@@ -160,7 +167,15 @@ try {
   assert.equal(finishes, 2);
   assert.ok(completed);
   assert.ok(receipt);
-  if (trusted) {
+  if (review) {
+    assert.equal(state(), "needs_input");
+    assert.equal(fs.readFileSync(proof, "utf8"), word);
+    assert.match(
+      fs.readFileSync(path.join(dir, "events"), "utf8"),
+      /PI_HARNESS_REVIEW write/,
+    );
+    console.log("Verified escalation to parent and unchanged external file.");
+  } else if (trusted) {
     assert.equal(state(), "done");
     assert.ok(!fs.existsSync(path.join(dir, "work", fixture)));
     const rows = fs
