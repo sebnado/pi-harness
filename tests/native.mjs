@@ -436,6 +436,16 @@ try {
       records.map((r) => r.outcome),
       ["auto", "reused model"],
     );
+    fs.writeFileSync(path.join(root, "fixture.dat"), Buffer.from([42, 0, 0, 0]));
+    const command = "python - <<'PY'\nimport struct\nwith open('fixture.dat', 'rb') as f:\n    print(struct.unpack('<I', f.read(4)))\nPY";
+    calls.push(["bash", { command }], ["done"]);
+    const inspection = await run(
+      "--trusted",
+      false,
+      "Inspect the local project metadata binary and print its header.",
+    );
+    assert.deepEqual(inspection.errors, [false]);
+    assert.equal(inspection.prompts.length, 0);
   }
   console.log(
     "Pi RPC trusted parent, worker escalation and explicit yolo bypass passed.",

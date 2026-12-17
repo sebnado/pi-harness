@@ -10,10 +10,13 @@ const terms = new Set(
     " ",
   ),
 );
-function summary(s) {
+const nativeTerms = new Set(
+  "cd open rb wb ab rmdir decode unpack unpack_from pack struct loads load dump dumps bytes from_bytes seek readline metadata inspect inventory pathlib subprocess system popen exec eval socket requests urllib rename unlink rmtree".split(" "),
+);
+function summary(s, native = false) {
   return (
     (s.toLowerCase().match(/[a-z]+/g) || [])
-      .filter((t) => terms.has(t))
+      .filter((t) => terms.has(t) || (native && nativeTerms.has(t)))
       .slice(0, 48)
       .join(" ") || "unknown"
   );
@@ -178,6 +181,7 @@ export class Approvals {
       );
       d.rememberable = false;
       d.state.kind = native.reason;
+      d.state.action_keywords = summary(a.command, true);
       d.state.target_scope = native.scope;
       d.state.sandboxed = false;
       d.state.signals = native.features;
