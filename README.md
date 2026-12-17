@@ -61,6 +61,21 @@ npm.cmd run test:live
 
 The offline suite uses disposable repositories and actual MXC processes. C++ tests skip if clangd is absent. The live suite also queries public indexes and reads a web page. The last three commands require the bridge. Delegation uses your configured parent model and GPU time, creates a random proof in a fresh temporary Git repo, and checks worker tool traces, the exact answer, patch verification, and the untouched parent. The temporary repository and saved job are retained for inspection. Clean up reviewed worktrees with Git before removing their test repos. No automatic merge.
 
+## Background workers
+
+Leave interactive Pi or its RPC process open. After dispatch, Pi can work on something else or end its turn. The notifier watches local worker state changes through filesystem events. Waiting costs no parent model requests. A completion, failure, cancellation or request for input triggers a follow-up with a short summary once the parent is idle. Queued workers have no notification timeout.
+
+If you close Pi, use **pi --resume** from the same project and select the original session. Use **pi --trusted --resume** if you need the same trusted mode. Pi checks for missed results when reopening that branch. A worker interrupted by shutdown may need to be restarted. One-shot print and JSON processes cannot wake after exit.
+
+Run these checks from the installation directory with a configured parent model. Both use provider tokens.
+
+~~~powershell
+.\node_modules\node-win-x64\bin\node.exe tests/notifications.mjs
+.\node_modules\node-win-x64\bin\node.exe tests/notify-live.mjs --trusted
+~~~
+
+The first check simulates a two-hour-old queue entry and verifies a proof word after automatic wakeup. The second uses the installed bridge and a disposable Q5 job. If still queued after 23 seconds, the test cancels only that fixture to verify cancellation delivery. Check the final state for which path ran. Omit **--trusted** to exercise sandboxed Pi. The separate delegate.ps1 tests use one-shot mode and explicitly wait to verify worker execution and patches.
+
 ## Everyday use
 
 - Pi uses the current directory as its workspace. Launch from the repo root. Drive roots, the home directory and the harness installation are unsuitable workspaces. The launcher disables project-local resource approval, auto-discovered extensions and built-in command/file tools. It explicitly loads this extension, MCP and the installed delegate notifier. Use trusted global Pi configuration. Management commands such as **pi.cmd mcp list** use upstream Pi.
