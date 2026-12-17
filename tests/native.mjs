@@ -328,6 +328,14 @@ try {
     systemPrompt: "",
   });
   const approval = { ...ctx, ui: { select: async (t, o) => o[2] } };
+  const dismissed = { ...ctx, ui: { select: async () => undefined } };
+  const denied = { ...ctx, ui: { select: async () => "Deny" } };
+  const beforeCancel = history().length;
+  assert.match((await runCommand("python probe.py", dismissed)).reason, /dialog cancelled/);
+  assert.equal(history().length, beforeCancel);
+  assert.match((await runCommand("python probe.py")).reason, /Liquid requested confirmation/);
+  assert.match((await runCommand("python probe.py", denied)).reason, /User denied/);
+  assert.equal(history().at(-1).action, "deny");
   assert.equal(await runCommand("pytest -q", approval), undefined);
   assert.equal(await runCommand("pytest -q"), undefined);
   assert.equal(history().at(-1).action, "approve");
@@ -363,7 +371,7 @@ try {
   install(pi, false, async () => {
     throw Error("offline");
   });
-  assert.ok((await runCommand("git status")).block);
+  assert.match((await runCommand("git status")).reason, /review unavailable/);
   console.log(
     "Model decisions, persistent human and Liquid reuse, changed scripts, sensitive exclusions and fallback passed.",
   );

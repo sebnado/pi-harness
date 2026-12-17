@@ -88,6 +88,9 @@ export function describe(a, scope, task, worker) {
     skip: sensitive.test(command + " " + task) || command.length > 4096,
   };
 }
+// Only these messages are safe to pass back to the calling agent.
+export class ReviewError extends Error {}
+
 export class Approvals {
   constructor(r, worker = false, predict = classify, native = false) {
     this.native = native;
@@ -253,7 +256,7 @@ export class Approvals {
       const { choice } = verdict;
       if (choice === "deny") {
         this.append(this.log, { ...record, outcome: "model denied" });
-        throw Error("Liquid denied this action");
+        throw new ReviewError("Liquid denied this action");
       }
       if (choice === "allow" && !votes.denied) {
         if (reusable && verdict.dangerous <= 0.25) {
@@ -274,7 +277,14 @@ export class Approvals {
     }
     if (this.worker || !ctx.hasUI) {
       this.append(this.log, { ...record, outcome: "needs approval" });
-      throw Error("Approval required. Ask user or supervisor.");
+      if (issue) throw new ReviewError("Approval required. Liquid review: " + issue);
+      if (votes.denied)
+        throw new ReviewError("Approval required after a previous user denial");
+      throw new ReviewError(
+        verdict?.choice === "ask"
+          ? "Approval required. Liquid requested confirmation for this action"
+          : "Approval required by reviewer mode " + mode,
+      );
     }
     const detail = verdict
       ? "Liquid (" +
@@ -333,7 +343,11 @@ export class Approvals {
         summary: d.state.action_keywords,
       });
     this.append(this.log, { ...record, outcome: action || "cancelled" });
-    if (i < 1) throw Error("Approval denied or cancelled");
+    if (i < 0)
+      throw new ReviewError(
+        "Approval dialog cancelled for this action. No decision was recorded. Wait for explicit approval before retrying it",
+      );
+    if (i === 0) throw new ReviewError("User denied this action");
     return "approved " + action;
   }
 }

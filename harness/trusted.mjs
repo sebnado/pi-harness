@@ -1,5 +1,5 @@
 import { workspace, hash } from "./runtime.mjs";
-import { Approvals } from "./approvals.mjs";
+import { Approvals, ReviewError } from "./approvals.mjs";
 import { policy } from "./native-policy.mjs";
 
 const native = new Set([
@@ -90,7 +90,7 @@ export function install(pi, worker = false, predict) {
       }
       return {
         block: true,
-        reason: reason + ". Do not retry through another tool.",
+        reason: reason + ". This action did not run. Continue independent work and respect this decision.",
       };
     };
     let risk = "";
@@ -126,10 +126,11 @@ export function install(pi, worker = false, predict) {
         signal: ctx.signal,
       });
     } catch (err) {
-      const msg =
-        ["Approval denied or cancelled","Liquid denied this action"].includes(err.message)
-          ? err.message
-          : "Approval required or review unavailable";
+      const msg = err instanceof ReviewError
+        ? err.message
+        : ctx.signal?.aborted
+          ? "Review interrupted"
+          : "Native tool review failed";
       return block(risk ? msg + " · " + risk : msg);
     }
   }
