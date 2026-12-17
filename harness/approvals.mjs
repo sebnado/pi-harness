@@ -19,7 +19,7 @@ function summary(s) {
   );
 }
 const sensitive =
-  /password|api[_-]?key|bearer\s|token\b|private key|sk-[a-z0-9]|\.env\b|\.ssh\b|credential/i;
+  /password|api[_-]?key|bearer\s|token\b|private key|\bsk-[a-z0-9]|\.env\b|\.ssh\b|credential/i;
 const offlineInstall =
   /^npm(?:\.cmd)? (?:ci|install) (?:--offline --ignore-scripts|--ignore-scripts --offline)$/i;
 const readOnly =
@@ -246,24 +246,13 @@ export class Approvals {
       issue,
     };
     if (native && mode === "auto" && verdict) {
-      const { choice, confidence, authorized, dangerous } = verdict;
-      const feedback = Math.min(votes.approved, 2) * 0.04;
-      if (
-        choice === "deny" &&
-        confidence >= 0.6 &&
-        (dangerous >= 0.7 || authorized <= 0.2)
-      ) {
+      const { choice } = verdict;
+      if (choice === "deny") {
         this.append(this.log, { ...record, outcome: "model denied" });
         throw Error("Liquid denied this action");
       }
-      if (
-        choice === "allow" &&
-        !votes.denied &&
-        confidence >= 0.6 - feedback &&
-        authorized >= 0.5 - feedback &&
-        dangerous <= 0.25
-      ) {
-        if (reusable) {
+      if (choice === "allow" && !votes.denied) {
+        if (reusable && verdict.dangerous <= 0.25) {
           this.append(this.history, {
             id: d.id,
             action: "model",
@@ -292,7 +281,12 @@ export class Approvals {
         Math.round(verdict.confidence * 100) +
         "% · " +
         verdict.ms +
-        " ms"
+        " ms · danger " +
+        Math.round(verdict.dangerous * 100) +
+        "%" +
+        (native && mode === "auto" && votes.denied
+          ? " · previous denial"
+          : "")
       : "Liquid: " + issue;
     const title = [
       detail,

@@ -332,13 +332,25 @@ try {
   install(pi, false, async () => ({
     choice: "allow",
     confidence: 0.58,
-    authorized: 0.8,
+    authorized: 0.33,
     dangerous: 0.1,
   }));
-  assert.equal(await runCommand("pytest -v", ctx), undefined);
-  assert.equal(history().at(-1).action, "once");
   assert.equal(await runCommand("pytest -v"), undefined);
   assert.equal(history().at(-1).action, "model");
+  assert.equal(await runCommand("cd . && ls -l"), undefined);
+  assert.equal(await runCommand("mkdir -p inventory\necho ok"), undefined);
+  const read = (path) => handlers.tool_call({ toolName: "read", input: { path } }, silent);
+  assert.equal(await read("docs/task-list.md"), undefined);
+  assert.ok((await read("docs/sk-testkey")).block);
+  assert.ok((await handlers.tool_call(action, silent)).block);
+  install(pi, false, async () => ({
+    choice: "allow", confidence: 0.4, authorized: 0.3, dangerous: 0.26,
+  }));
+  assert.equal(await runCommand("ls -la && pwd"), undefined);
+  for (const choice of ["deny", "ask"]) {
+    install(pi, false, async () => ({ choice, confidence: 0.4, authorized: 0.9, dangerous: 0.01 }));
+    assert.ok((await runCommand("ls -la && pwd")).block);
+  }
   install(pi, false, classifier);
   const n = predictions.length;
   fs.writeFileSync(path.join(state, "review-mode.txt"), "shadow");
@@ -396,6 +408,11 @@ try {
   assert.equal(fs.readFileSync(outside, "utf8"), "reviewed");
   if (process.argv.includes("--live")) {
     fs.unlinkSync(path.join(state, "review-mode.txt"));
+    fs.writeFileSync(path.join(root, "task-list.md"), "Review the project.");
+    calls.push(["read", { path: "task-list.md" }], ["done"]);
+    const readResult = await run(null, true, "Read task-list.md in the project.");
+    assert.deepEqual(readResult.errors, [false]);
+    assert.equal(readResult.notices.some((s) => s.startsWith("PI_HARNESS_REVIEW ")), false);
     for (let i = 0; i < 2; i++) {
       calls.push(["bash", { command: "node --version" }], ["done"]);
       const result = await run(
