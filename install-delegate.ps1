@@ -2,7 +2,7 @@
 param([switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 # Review this revision before changing the installer run on users' machines.
-$revision='f7ea308cf365f0850942b0c8d49cae6c65611648'
+$revision='bfe64ca8e84242ba20a22e24b979684a55c9eccc'
 $root=[IO.Path]::GetFullPath($PSScriptRoot)
 $work=(New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("pi-delegate-setup-"+[guid]::NewGuid().ToString("N")))).FullName
 function Invoke-BridgeGit {

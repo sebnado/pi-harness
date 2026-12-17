@@ -84,6 +84,10 @@ Active goals persist on the saved session branch and can restart automatically w
 
 ## Background workers
 
+**--trusted applies only to the parent.** A Q5 or IQ4 worker cannot read the original checkout by absolute path. A Git-ignored directory such as ref/ is absent from its detached worktree. For large local datasets, have the agent build and test the scanner against fixtures, then review it and run the real scan from the trusted parent. Restarting with --trusted does not change an existing worker's access.
+
+Pi calls spawn_agent through the MCP bridge, so a nested mcp__pi_delegate__pi_start in the execution log is expected. Bridge health checks still use pi_health directly.
+
 Interactive Pi exposes spawn_agent, send_message, list_agents, inspect_agent, agent_patch and cancel_agent. The current project is supplied automatically. Use send_message with the job ID and mode resume to continue an existing agent. The Pi tools route through the existing MCP permissions and sandbox. Each worker still uses its own process, context and worktree based on committed HEAD. The GPU queue runs one job at a time. Other MCP clients retain their original tools.
 
 Leave interactive Pi or its RPC process open. After dispatch, Pi can work on something else or end its turn. The notifier watches local worker state changes through filesystem events. Waiting costs no parent model requests. A completion, failure, cancellation or request for input triggers a follow-up with a short summary once the parent is idle. Queued workers have no notification timeout.
