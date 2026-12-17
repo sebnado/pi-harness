@@ -18,7 +18,7 @@
   "name": "pi-windows-harness",
   "version": "1.2.0",
   "scripts": {
-    "test": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs",
+    "test": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/goal.mjs",
     "test:live": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs --live",
     "test:reviewer": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs --live",
     "test:network": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/network.mjs"

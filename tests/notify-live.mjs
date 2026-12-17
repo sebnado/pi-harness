@@ -36,6 +36,7 @@ const p = spawn(
   ],
   { cwd: repo, windowsHide: true, stdio: ["pipe", "pipe", "inherit"] },
 );
+let completed = false;
 let starts = 0,
   finishes = 0,
   launches = 0,
@@ -52,13 +53,17 @@ try {
     JSON.stringify({
       type: "prompt",
       message:
-        "Use pi_delegate pi_start once with project " +
-        repo +
-        " and priority -100, model q5, to read proof.txt and report the proof word in its final answer without editing. Treat this as a background job. When notified, report the worker state and proof if available. If cancelled, just confirm cancellation. Do not retry.",
+        "/goal Test notifications. Use spawn_agent exactly once with priority -100, model q5, to read proof.txt and report the proof word in its final answer without editing. Only the worker may read the file. Treat this as a background job. When notified, report the worker state and proof if available. If cancelled, just confirm cancellation. Do not retry.",
     }) + "\n",
   );
   for await (const line of createInterface({ input: p.stdout })) {
     const e = JSON.parse(line);
+    if (e.type === "extension_error" || (e.type === "response" && !e.success))
+      throw Error(JSON.stringify(e));
+    if (e.type === "tool_execution_end" && e.isError)
+      throw Error(JSON.stringify(e.result.content).slice(0, 450));
+    if (e.type === "tool_execution_end" && e.toolName === "goal_update")
+      completed = e.result.details.state === "completed";
     if (e.type === "agent_start") {
       console.log("Parent run", ++starts);
       assert.ok(starts <= 2);
@@ -67,10 +72,13 @@ try {
     }
     if (e.type === "tool_execution_start") {
       console.log("Call", e.toolName);
-      assert.doesNotMatch(e.toolName, /pi_(wait|list|inspect)$/);
-      if (e.toolName.endsWith("pi_start")) assert.equal(++launches, 1);
+      assert.doesNotMatch(
+        e.toolName,
+        /pi_(wait|list|inspect)$|^(list_agents|inspect_agent)$/,
+      );
+      if (e.toolName === "spawn_agent") assert.equal(++launches, 1);
     }
-    if (e.type === "tool_execution_end" && e.toolName.endsWith("pi_start")) {
+    if (e.type === "tool_execution_end" && e.toolName === "spawn_agent") {
       let result = JSON.parse(e.result.content[0].text);
       id = result.job;
       assert.match(id, /^[a-f0-9]{12}$/);
@@ -113,7 +121,7 @@ try {
           echo = true;
       }
     }
-    if (e.type === "agent_end") {
+    if (e.type === "agent_settled") {
       if (++finishes === 1) {
         assert.ok(id);
         console.log("Idle", state());
@@ -122,6 +130,7 @@ try {
   }
   assert.equal(starts, 2);
   assert.equal(finishes, 2);
+  assert.ok(completed);
   assert.ok(receipt);
   assert.ok(echo);
   console.log(

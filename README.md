@@ -61,7 +61,30 @@ npm.cmd run test:live
 
 The offline suite uses disposable repositories and actual MXC processes. C++ tests skip if clangd is absent. The live suite also queries public indexes and reads a web page. The last three commands require the bridge. Delegation uses your configured parent model and GPU time, creates a random proof in a fresh temporary Git repo, and checks worker tool traces, the exact answer, patch verification, and the untouched parent. The temporary repository and saved job are retained for inspection. Clean up reviewed worktrees with Git before removing their test repos. No automatic merge.
 
+## Persistent goals
+
+In interactive Pi or persistent RPC, give Pi an objective with a checkable finish line. This works with or without Pi Delegate, in sandbox, network and trusted modes.
+
+~~~text
+/goal Fix the parser failures. Preserve the public API, run the parser suite and report the passing tests.
+~~~
+
+| Command | Behavior |
+| --- | --- |
+| /goal or /goal status | Show the current objective, state, evidence or blocker and pending agent count. |
+| /goal <objective> | Start immediately or replace the idle goal in this session. |
+| /goal pause | Pause the parent and hold worker notifications. Running workers keep their worktrees and continue. |
+| /goal resume | Reactivate the saved objective and deliver held results. |
+| /goal clear | Remove the goal and restore normal worker notifications. This does not cancel agents. |
+| /agents | List agent IDs, models, states and repositories for this session without a model request. Requires Pi Delegate. |
+
+When Pi would otherwise finish, it continues an unfinished goal automatically. While tracked agents run, Pi can do independent work. Once it yields, worker events wake it. The model must call goal_update with evidence to complete a goal or explain a genuine blocker. Evidence is model-assessed. Specify exact tests or acceptance criteria. Approvals and sandbox restrictions still apply. Use /goal resume after resolving a blocker.
+
+Active goals persist on the saved session branch and can restart automatically when you reopen that session. Use /goal pause before closing if you want to keep it stopped. Escape during a run, provider errors, switching to a fork or tree branch with an active goal, and three consecutive runs without successful tool use or a goal decision pause automatic continuation. There is no fixed runtime or spending cap. Normal model charges apply. Print and one-shot JSON modes do not support goals.
+
 ## Background workers
+
+Interactive Pi exposes spawn_agent, send_message, list_agents, inspect_agent, agent_patch and cancel_agent. The current project is supplied automatically. Use send_message with the job ID and mode resume to continue an existing agent. The Pi tools route through the existing MCP permissions and sandbox. Each worker still uses its own process, context and worktree based on committed HEAD. The GPU queue runs one job at a time. Other MCP clients retain their original tools.
 
 Leave interactive Pi or its RPC process open. After dispatch, Pi can work on something else or end its turn. The notifier watches local worker state changes through filesystem events. Waiting costs no parent model requests. A completion, failure, cancellation or request for input triggers a follow-up with a short summary once the parent is idle. Queued workers have no notification timeout.
 
@@ -74,7 +97,7 @@ Run these checks from the installation directory with a configured parent model.
 .\node_modules\node-win-x64\bin\node.exe tests/notify-live.mjs --trusted
 ~~~
 
-The first check simulates a two-hour-old queue entry and verifies a proof word after automatic wakeup. The second uses the installed bridge and a disposable Q5 job. If still queued after 23 seconds, the test cancels only that fixture to verify cancellation delivery. Check the final state for which path ran. Omit **--trusted** to exercise sandboxed Pi. The separate delegate.ps1 tests use one-shot mode and explicitly wait to verify worker execution and patches.
+The first check simulates a two-hour-old queue entry and verifies a proof word after automatic wakeup. The second exercises /goal, spawn_agent, a terminal notification and goal completion using the installed bridge and a disposable Q5 job. If still queued after 23 seconds, the test cancels only that fixture to verify cancellation delivery. Check the final state for which path ran. Omit **--trusted** to exercise sandboxed Pi. The separate delegate.ps1 tests use one-shot mode and explicitly wait to verify worker execution and patches.
 
 ## Everyday use
 

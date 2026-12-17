@@ -75,6 +75,21 @@ export function install(pi, worker = false, predict) {
   });
   pi.on("tool_call", (e, ctx) => {
     if (names.has(e.toolName) || (worker && e.toolName === "report")) return;
+    // Agent tools delegate through ctx.executeTool. The nested MCP call still
+    // passes the bridge and workspace checks below.
+    if (
+      !worker &&
+      [
+        "goal_update",
+        "spawn_agent",
+        "send_message",
+        "list_agents",
+        "cancel_agent",
+        "inspect_agent",
+        "agent_patch",
+      ].includes(e.toolName)
+    )
+      return;
     if (
       !worker &&
       /^(?:mcp__pi_delegate__)?pi_(health|start|list|inspect|wait|send|cancel|patch)$/.test(
@@ -120,7 +135,11 @@ export function install(pi, worker = false, predict) {
     return { block: true, reason: "Outside harness tool policy" };
   });
   pi.on("before_agent_start", (e, ctx) => {
-    task = typeof e.prompt === "string" ? e.prompt : "";
+    const goal = {};
+    pi.events?.emit("harness:goal-state", goal);
+    task = [goal.objective, typeof e.prompt === "string" ? e.prompt : ""]
+      .filter(Boolean)
+      .join("\n");
     try {
       init(ctx);
     } catch (err) {

@@ -32,6 +32,7 @@ delete process.env.PI_HARNESS_GIT;
 delete process.env.PI_HARNESS_NETWORK;
 const flags = [];
 if (!manage) {
+  flags.push("-e", path.join(import.meta.dirname, "goal.mjs"));
   if (mode === "--trusted") {
     console.error(
       "Pi trusted mode: native shell and files with your Windows permissions and network access. Harness checks are off. Delegate workers remain sandboxed.",
