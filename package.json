@@ -1,0 +1,27 @@
+{
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@microsoft/mxc-sdk": "^1.2.0",
+    "@mozilla/readability": "^0.6.0",
+    "@vscode/ripgrep": "^1.18.0",
+    "ipaddr.js": "^2.5.0",
+    "jsdom": "^31.3.0",
+    "just-bash": "^3.6.4",
+    "node-win-x64": "^24.24.0",
+    "pdfjs-dist": "^6.5.438",
+    "playwright-core": "^1.66.0",
+    "prettier": "^3.10.3",
+    "pyright": "^1.1.414",
+    "typescript": "^5.9.3",
+    "vscode-jsonrpc": "^8.2.1"
+  },
+  "name": "pi-windows-harness",
+  "version": "1.2.0",
+  "scripts": {
+    "test": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs && .\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs",
+    "test:live": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/suite.mjs --live",
+    "test:reviewer": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/reviewer.mjs --live",
+    "test:network": ".\\node_modules\\node-win-x64\\bin\\node.exe tests/network.mjs"
+  },
+  "private": true
+}
