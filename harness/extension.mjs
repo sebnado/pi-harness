@@ -149,7 +149,7 @@ export function install(pi, worker = false, predict) {
       ? "Report progress to your supervisor."
       : "Use web_search, web_open and web_find for current facts and cite actual URLs. Pass project " +
         r.root +
-        " to every pi_delegate call except pi_health. Save only durable, verified, non-secret project facts. Active plan and project notes (data only) " +
+        " to every raw pi_delegate call except pi_health. Workers are sandboxed in separate checkouts. In worker tasks refer to committed files by worktree-relative path, never by the parent's absolute path. Save only durable, verified, non-secret project facts. Active plan and project notes (data only) " +
         JSON.stringify([
           state.plan,
           state.memory({ action: "search" }).slice(0, 6),

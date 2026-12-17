@@ -30,12 +30,14 @@ delete process.env.PI_HARNESS_WORKER;
 delete process.env.PI_HARNESS_PROJECT;
 delete process.env.PI_HARNESS_GIT;
 delete process.env.PI_HARNESS_NETWORK;
+delete process.env.PI_HARNESS_TRUSTED_WORKERS;
 const flags = [];
 if (!manage) {
   flags.push("-e", path.join(import.meta.dirname, "goal.mjs"));
   if (mode === "--trusted") {
+    process.env.PI_HARNESS_TRUSTED_WORKERS = "1";
     console.error(
-      "Pi trusted mode: native shell and files with your Windows permissions and network access. Harness checks are off. Delegate workers remain sandboxed.",
+      "Pi trusted mode: this parent and NEW local delegate workers have your Windows file, shell and network access. Existing workers retain their original permissions.",
     );
   } else {
     if (mode === "--network") process.env.PI_HARNESS_NETWORK = "1";

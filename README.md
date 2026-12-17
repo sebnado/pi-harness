@@ -14,13 +14,13 @@ Start from a project directory. PowerShell and Command Prompt use pi.cmd. Git Ba
 | --- | --- | --- |
 | **pi** | Harness with MXC, project filesystem and shell networking off | MXC, shell networking off |
 | **pi --network** | Harness with MXC and outbound shell networking on, project filesystem limits retained | MXC, shell networking off |
-| **pi --trusted** | Standard Pi tools with your Windows account's disk and network access, without harness approvals, checkpoints or research extensions | MXC, shell networking off |
+| **pi --trusted** | Standard Pi tools with your Windows account's disk and network access, without harness approvals, checkpoints or research extensions | New local workers use native Pi tools with the same Windows file and network access |
 
 For downloads or a project-local Python package, try **pi --network** first. For example, ask Pi to run **python -m pip install --target .\vendor packaging** using its terminal. Installation approvals still apply. The network setting allows outbound traffic for commands and their children, including possible uploads. Only use it with projects you trust. It does not give access to system install locations.
 
 During a harness session use **/sandbox** to check the mode, **/sandbox network** to enable shell networking after confirmation, or **/sandbox on** to stop active shell jobs and restore network isolation. The startup flag applies to the launched process. Starting a fresh **pi** restores defaults. Session read grants and offline approvals do not automatically approve package installs in network mode.
 
-For user-wide installers, native Git Bash, or unrestricted paths, launch **pi --trusted** explicitly. This affects the entire parent process and all its tools, including commands suggested by the model. It does not grant administrator rights. Exit the session and run **pi** when finished. Login, Pi settings, compaction preferences and the installed MCP registration use the same user profile in every mode.
+For user-wide installers, native Git Bash, or unrestricted paths, launch **pi --trusted** explicitly. This affects the entire parent process and new local workers it starts, including model-issued shell commands. Only use it with trusted projects and tasks. A worktree separates edits but provides no security boundary in this mode. It does not grant administrator rights. Exit the session and run **pi** when finished. Login, Pi settings, compaction preferences and the installed MCP registration use the same user profile in every mode.
 
 ## Installation
 
@@ -84,7 +84,9 @@ Active goals persist on the saved session branch and can restart automatically w
 
 ## Background workers
 
-**--trusted applies only to the parent.** A Q5 or IQ4 worker cannot read the original checkout by absolute path. A Git-ignored directory such as ref/ is absent from its detached worktree. For large local datasets, have the agent build and test the scanner against fixtures, then review it and run the real scan from the trusted parent. Restarting with --trusted does not change an existing worker's access.
+**Worker permissions are fixed when a job is created.** In a new **pi --trusted** session, start a new agent to work with Git-ignored files, external tools or downloads. Pass the absolute path to the original input directory. Each worker still starts in a separate checkout, so a relative path like ref/ does not include the parent's ignored files. Keep edits in the worker's worktree for patch review. Direct external changes are outside the patch and undo system.
+
+Check the access field in the dispatch result. A trusted job has native read, write, edit and bash tools. A sandbox job uses MXC with shell networking disabled. Existing and legacy sandbox jobs stay sandboxed even when resumed from trusted Pi. To steer or resume a trusted job, start Pi with --trusted again. Queued workers keep their original mode even if another session advances the queue. Closing Pi does not revoke permissions of already dispatched jobs. Cancel unwanted jobs explicitly.
 
 Pi calls spawn_agent through the MCP bridge, so a nested mcp__pi_delegate__pi_start in the execution log is expected. Bridge health checks still use pi_health directly.
 
@@ -101,7 +103,7 @@ Run these checks from the installation directory with a configured parent model.
 .\node_modules\node-win-x64\bin\node.exe tests/notify-live.mjs --trusted
 ~~~
 
-The first check simulates a two-hour-old queue entry and verifies a proof word after automatic wakeup. The second exercises /goal, spawn_agent, a terminal notification and goal completion using the installed bridge and a disposable Q5 job. If still queued after 23 seconds, the test cancels only that fixture to verify cancellation delivery. Check the final state for which path ran. Omit **--trusted** to exercise sandboxed Pi. The separate delegate.ps1 tests use one-shot mode and explicitly wait to verify worker execution and patches.
+The first check simulates a two-hour-old queue entry and verifies a proof word after automatic wakeup. The second exercises /goal, spawn_agent, a terminal notification and goal completion with a disposable Q5 job. The trusted check requires the worker to read a Git-ignored file by absolute path and retrieve a second random value from a loopback HTTP server. It verifies both tool results in the worker transcript. If still queued after 23 seconds, the test cancels only that fixture to verify cancellation delivery. Check the final state for which path ran. The trusted check requires a completed job to pass. Omit **--trusted** or replace it with **--network** to exercise a sandboxed worker. The separate delegate.ps1 tests use one-shot mode and explicitly wait to verify worker execution and patches.
 
 ## Everyday use
 

@@ -187,9 +187,17 @@ export default function install(pi) {
   });
   pi.on("before_agent_start", (e) => {
     clearImmediate(startup);
-    if (!active()) return;
+    const trusted = process.env.PI_HARNESS_TRUSTED_WORKERS === "1";
+    if (!active() && !trusted) return;
     if (e.messageType === "user") idleRuns = 0;
-    return { systemPrompt: e.systemPrompt + "\n" + instruction() };
+    const scope = trusted
+      ? "New local Pi Delegate jobs use native tools with full user filesystem and network access. Check the returned access mode. Workers start in separate worktrees. Pass absolute paths to ignored or uncommitted inputs. Existing jobs retain their original permissions."
+      : "";
+    return {
+      systemPrompt: [e.systemPrompt, scope, active() && instruction()]
+        .filter(Boolean)
+        .join("\n"),
+    };
   });
   pi.on("tool_execution_end", (e) => {
     if (active() && !e.isError && e.toolName !== tool) progress = true;

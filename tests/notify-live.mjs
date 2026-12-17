@@ -3,6 +3,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -11,11 +12,20 @@ import { home, node } from "../harness/runtime.mjs";
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "pi-live-notify-"));
 const bridge = path.join(os.homedir(), ".pi-delegate");
 const word = crypto.randomUUID().slice(0, 12);
+const trusted = process.argv.includes("--trusted");
+const network = process.argv.includes("--network");
+const networkWord = crypto.randomUUID().slice(0, 12);
+const server = createServer((req, res) => res.end(networkWord));
 const git = (...args) =>
   execFileSync("git", args, { cwd: repo, windowsHide: true });
 git("init", "-q");
-fs.writeFileSync(path.join(repo, "proof.txt"), word);
-git("add", "proof.txt");
+fs.writeFileSync(path.join(repo, ".gitignore"), "ref/\n");
+const fixture = trusted ? "ref/REPLACED/proof.txt" : "proof.txt";
+const proof = path.join(repo, fixture);
+fs.mkdirSync(path.dirname(proof), { recursive: true });
+fs.writeFileSync(proof, word);
+git("add", ".");
+if (trusted) git("check-ignore", fixture);
 git(
   "-c",
   "user.name=Test",
@@ -25,11 +35,22 @@ git(
   "-qm",
   "fixture",
 );
+if (trusted) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+}
+const task = trusted
+  ? "read the absolute ignored file " +
+    proof.replaceAll("\\", "/") +
+    " with read and run curl -fsS http://127.0.0.1:" +
+    server.address().port +
+    "/ via bash. Report both proof words"
+  : "read the committed worktree-relative file proof.txt via project_read and report the proof word";
 const p = spawn(
   node,
   [
     path.join(home, "harness/launch.mjs"),
-    ...(process.argv.includes("--trusted") ? ["--trusted"] : []),
+    ...(trusted ? ["--trusted"] : network ? ["--network"] : []),
     "--mode",
     "rpc",
     "--no-session",
@@ -53,7 +74,9 @@ try {
     JSON.stringify({
       type: "prompt",
       message:
-        "/goal Test notifications. Use spawn_agent exactly once with priority -100, model q5, to read proof.txt and report the proof word in its final answer without editing. Only the worker may read the file. Treat this as a background job. When notified, report the worker state and proof if available. If cancelled, just confirm cancellation. Do not retry.",
+        "/goal Test notifications. Use spawn_agent exactly once with priority -100, model q5, to " +
+        task +
+        " in its final answer without editing. Only the worker may read the file or use curl. Treat this as a background job. When notified, report the worker state and all proof words if available. If cancelled, just confirm cancellation. Do not retry.",
     }) + "\n",
   );
   for await (const line of createInterface({ input: p.stdout })) {
@@ -68,7 +91,10 @@ try {
       console.log("Parent run", ++starts);
       assert.ok(starts <= 2);
       if (starts === 2)
-        assert.ok(["done", "cancelled"].includes(state()), "premature wake");
+        assert.ok(
+          ["done", "cancelled"].includes(state()),
+          "Unexpected worker state: " + state(),
+        );
     }
     if (e.type === "tool_execution_start") {
       console.log("Call", e.toolName);
@@ -80,6 +106,7 @@ try {
     }
     if (e.type === "tool_execution_end" && e.toolName === "spawn_agent") {
       let result = JSON.parse(e.result.content[0].text);
+      assert.equal(result.access, trusted ? "trusted" : "sandbox");
       id = result.job;
       assert.match(id, /^[a-f0-9]{12}$/);
       dir = path.dirname(result.worktree);
@@ -115,7 +142,8 @@ try {
       if (e.message?.role === "assistant" && starts === 2) {
         const answer = JSON.stringify(e.message.content);
         if (
-          answer.includes(word) ||
+          (answer.includes(word) &&
+            (!trusted || answer.includes(networkWord))) ||
           (/cancel/i.test(answer) && state() === "cancelled")
         )
           echo = true;
@@ -132,6 +160,33 @@ try {
   assert.equal(finishes, 2);
   assert.ok(completed);
   assert.ok(receipt);
+  if (trusted) {
+    assert.equal(state(), "done");
+    assert.ok(!fs.existsSync(path.join(dir, "work", fixture)));
+    const rows = fs
+      .readFileSync(path.join(dir, "session.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).message);
+    for (const [tool, token] of [
+      ["read", word],
+      ["bash", networkWord],
+    ]) {
+      assert.ok(
+        rows.some(
+          (m) =>
+            m?.role === "toolResult" &&
+            m.toolName === tool &&
+            !m.isError &&
+            JSON.stringify(m.content).includes(token),
+        ),
+        tool + " worker proof missing",
+      );
+    }
+    console.log(
+      "Verified native read of ignored file and native bash HTTP response.",
+    );
+  }
   assert.ok(echo);
   console.log(
     "PASS",
@@ -142,6 +197,7 @@ try {
     "no polling calls",
   );
 } finally {
+  if (server.listening) server.close();
   clearTimeout(limit);
   clearTimeout(delay);
   if (p.exitCode === null && p.signalCode === null) {
