@@ -63,6 +63,8 @@ function file(root, raw, op, bash = false) {
   const source = !local && parent && inside(parent, p);
   const scope = local || source ? "project" : "external";
   const features = {
+    file_operation: true,
+    target_exists: fs.existsSync(p),
     generated_output: local && generated.test(rel),
     configuration: protectedFiles.test(rel),
     original_checkout: !!source,

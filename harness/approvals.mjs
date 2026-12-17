@@ -185,7 +185,7 @@ export class Approvals {
       d.state.target_scope = native.scope;
       d.state.sandboxed = false;
       d.state.signals = native.features;
-      if (native.features.read_only) d.state.network = false;
+      if (native.features.file_operation) d.state.network = false;
       d.state.restrictive_instruction = native.features.task_restricts_changes;
       // Neither raw prompts nor file contents enter the model request.
       d.skip = sensitive.test(a.command) || a.command.length > 4096;
@@ -303,7 +303,11 @@ export class Approvals {
         : scope
           ? "Additional read access: " + scope
           : "Workspace access only",
-      a.network ? "Shell network enabled" : "Shell network blocked",
+      native?.features.file_operation
+        ? "Direct file operation"
+        : a.network
+          ? "Shell network enabled"
+          : "Shell network blocked",
       d.state.shell + " " + JSON.stringify(a.command),
       ...(native?.preview ? [native.preview] : []),
     ].join("\n");

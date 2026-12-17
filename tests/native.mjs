@@ -240,6 +240,8 @@ try {
   });
   assert.match(title, /Prior exact approvals: 1/);
   assert.equal(predictions[1].target_scope, "external");
+  assert.equal(predictions[1].network, false);
+  assert.equal(predictions[1].signals.target_exists, true);
   assert.doesNotMatch(
     JSON.stringify(predictions),
     /private-content|external-file|review-native/,
@@ -446,6 +448,15 @@ try {
     );
     assert.deepEqual(inspection.errors, [false]);
     assert.equal(inspection.prompts.length, 0);
+    calls.push(["write", { path: "work/tools/probe.py", content: "print(42)\n" }], ["done"]);
+    const newFile = await run(
+      "--trusted",
+      false,
+      "Continue the local project task until it is finished and verified.",
+    );
+    assert.deepEqual(newFile.errors, [false]);
+    assert.equal(newFile.prompts.length, 0);
+    assert.equal(fs.readFileSync(path.join(root, "work/tools/probe.py"), "utf8"), "print(42)\n");
   }
   console.log(
     "Pi RPC trusted parent, worker escalation and explicit yolo bypass passed.",
